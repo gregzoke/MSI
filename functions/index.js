@@ -3771,8 +3771,10 @@ exports.createTicketCheckoutSession = onRequestV2(
       }
 
       // Stripe key is read only when we are actually using Stripe.
-      const stripeKey = STRIPE_SECRET_KEY.value();
-      computeStripeModeSafety_(stripeKey);
+       const stripeKey = STRIPE_SECRET_KEY.value();
+       computeStripeModeSafety_(stripeKey);
+
+
 
       const stripe = stripeFactory(stripeKey);
       const originUrl = getPublicOrigin_();
