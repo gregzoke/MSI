@@ -16,6 +16,11 @@ import {
   createSaveMyDateCheckoutSession
 } from "./smd-api.js";
 
+import {
+  initSmdI18n,
+  smdT
+} from "./smd-i18n.js";
+
 const FIXED_LABEL = "Formal Invitation to follow.";
 
 const SMD_DEBUG_ENABLED =
@@ -125,7 +130,7 @@ function showSmdPaymentStep_(result) {
   const orderId = String(result?.orderId || order?.orderId || "").trim();
 
   if (!orderId) {
-    throw new Error("Order was created, but no order ID was returned.");
+   throw new Error(smdT("orderCreatedNoOrderId", "Order was created, but no order ID was returned."));
   }
 
   smdCurrentPaymentOrderId = orderId;
@@ -144,7 +149,7 @@ function showSmdPaymentStep_(result) {
 
   const status = document.getElementById("smdPaymentStatus");
   if (status) {
-    status.textContent = "Order created. Payment has not started yet.";
+   status.textContent = smdT("orderCreatedPaymentNotStarted", "Order created. Payment has not started yet.");
   }
 
   const section = document.getElementById("smdPaymentStep");
@@ -159,7 +164,7 @@ function showSmdPaymentStep_(result) {
   const payBtn = document.getElementById("smdPayNowBtn");
   if (payBtn) {
     payBtn.disabled = false;
-    payBtn.textContent = "Proceed to Payment";
+    payBtn.textContent = smdT("proceedToPaymentTitle", "Proceed to Payment");
   }
 }
 
@@ -175,7 +180,7 @@ function bindSmdPayNowButton_() {
       "";
 
     if (!orderId) {
-      alert("No Save My Date order is ready for payment yet.");
+      alert(smdT("noOrderReadyForPayment", "No Save My Date order is ready for payment yet."));
       return;
     }
 
@@ -183,10 +188,10 @@ function bindSmdPayNowButton_() {
 
     try {
       payBtn.disabled = true;
-      payBtn.textContent = "Opening checkout...";
+      payBtn.textContent = smdT("openingCheckout", "Opening checkout...");
 
       if (status) {
-        status.textContent = "Opening secure Stripe checkout...";
+        status.textContent = smdT("openingSecureStripeCheckout", "Opening secure Stripe checkout...");
       }
 
       const checkout = await createSaveMyDateCheckoutSession(orderId);
@@ -201,7 +206,7 @@ function bindSmdPayNowButton_() {
       const checkoutUrl = checkout.checkoutUrl || checkout.url;
 
       if (!checkoutUrl) {
-        throw new Error("Checkout URL was not returned.");
+        throw new Error(smdT("checkoutUrlMissing", "Checkout URL was not returned."));
       }
 
       window.location.assign(checkoutUrl);
@@ -209,13 +214,13 @@ function bindSmdPayNowButton_() {
       console.error("[SMD] checkout start failed:", err);
 
       if (status) {
-        status.textContent = err?.message || "Could not open checkout.";
+        status.textContent = err?.message || smdT("couldNotOpenCheckout", "Could not open checkout.");
       }
 
       payBtn.disabled = false;
-      payBtn.textContent = "Proceed to Payment";
+      payBtn.textContent = smdT("proceedToPaymentTitle", "Proceed to Payment");
 
-      alert(err?.message || "Could not open checkout.");
+      alert(err?.message || smdT("couldNotOpenCheckout", "Could not open checkout."));
     }
   });
 }
@@ -243,11 +248,11 @@ function bindFormSubmit(user) {
     if (!selectedTemplate) return;
 
     const submitBtn = form.querySelector('button[type="submit"]');
-    const oldText = submitBtn?.textContent || "Continue";
+    const oldText = submitBtn?.textContent || smdT("continue", "Continue");
 
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = "Creating order...";
+      submitBtn.textContent = smdT("creatingOrder", "Creating order...");
     }
 
     const payload = getFormPayload(user);
@@ -266,19 +271,19 @@ function bindFormSubmit(user) {
 
       smdWriteDebug_(debug, {
         order: result,
-        nextStep: "User must click Proceed to Payment."
+        nextStep: smdT("userMustClickProceedToPayment", "User must click Proceed to Payment.")
       });
 
 
       if (submitBtn) {
         submitBtn.disabled = false;
-        submitBtn.textContent = "Continue";
+        submitBtn.textContent = smdT("continue", "Continue");
       }
 
 
     } catch (err) {
       console.error("[SMD] order creation failed:", err);
-      alert(`Order creation failed:\n\n${err?.message || err}`);
+      alert(`${smdT("orderCreationFailed", "Order creation failed")}:\n\n${err?.message || err}`);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -289,6 +294,7 @@ function bindFormSubmit(user) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
+    initSmdI18n();
   const user = await requireSaveMyDateAuth({ redirect: true });
   if (!user) return;
 

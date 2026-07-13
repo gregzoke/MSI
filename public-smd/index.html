@@ -11,7 +11,7 @@
 <body>
   <header class="smd-header">
     <div>
-      <h1>Save My Date</h1>
+      <h1><span data-i18n="saveMyDate">Save My Date</span></h1>
       <p>Simple one-page save-the-date download.</p>
     </div>
 
@@ -19,6 +19,11 @@
       Logout
     </button>
   </header>
+
+  <div class="smd-language-bar">
+  <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
+  <select id="smdLangSelect" aria-label="Language"></select>
+  </div>
 
   <main class="smd-page">
     <section class="smd-card">
@@ -43,12 +48,12 @@
   <div id="smdTemplateGallery" class="smd-template-gallery"></div>
 </section>
 
-<label for="smdHostName">Host Name</label>
+<label for="smdHostName"><span data-i18n="hostName">Host Name</span></label>
 
 
         <input id="smdHostName" type="text" maxlength="100" required />
 
-        <label for="smdEventReason">Event / Reason</label>
+        <label for="smdEventReason"><span data-i18n="eventReason">Event / Reason</span></label>
         <input
           id="smdEventReason"
           name="eventReason"
@@ -57,22 +62,20 @@
           placeholder="e.g. Wedding, Birthday Party, Graduation, Product Launch"
         />
 
-        <label for="smdDate">Date</label>
+        <label for="smdDate"><span data-i18n="date">Date</span></label>
         <input id="smdDate" type="date" required />
 
-        <label for="smdCity">City</label>
+        <label for="smdCity"><span data-i18n="city">City</span></label>
         <input id="smdCity" type="text" maxlength="80" required />
 
-        <label for="smdCountry">Country</label>
+        <label for="smdCountry"><span data-i18n="country">Country</span></label>
         <input id="smdCountry" type="text" maxlength="80" required />
 
         <div class="smd-fixed-label">
           Formal Invitation to follow.
         </div>
 
-        <button type="submit">
-          Continue
-        </button>
+       <button type="submit" data-i18n="continue">Continue</button>
       </form>
     </section>
 
@@ -140,9 +143,9 @@
 
   <p id="smdPaymentStatus" class="smd-muted"></p>
 
-  <button id="smdPayNowBtn" type="button">
-    Proceed to Payment
-  </button>
+  <button id="smdPayNowBtn" type="button" data-i18n="proceedToPayment">
+  Proceed to payment
+</button>
 </section>
 
   </main>
