@@ -2,7 +2,12 @@
 
 import { getSelectedTemplate } from "./smd-template-picker.js";
 
-const FIXED_LABEL = "Formal Invitation to follow.";
+import {
+  smdT,
+  getSmdLang
+} from "./smd-i18n.js";
+
+//const FIXED_LABEL = "Formal Invitation to follow.";
 
 let renderSeq = 0;
 
@@ -67,13 +72,16 @@ function getInputValue(id, fallback = "") {
 }
 
 function formatDisplayDate(rawDate) {
-  if (!rawDate) return "Date";
+  if (!rawDate) return smdT("dateFallback", "Date");
 
   try {
     const d = new Date(`${rawDate}T00:00:00`);
     if (Number.isNaN(d.getTime())) return rawDate;
 
-    return d.toLocaleDateString("en-GB", {
+    const lang = getSmdLang();
+    const locale = lang === "en" ? "en-GB" : lang;
+
+    return d.toLocaleDateString(locale, {
       day: "2-digit",
       month: "long",
       year: "numeric"
@@ -86,11 +94,11 @@ function formatDisplayDate(rawDate) {
 function getPreviewData() {
   const selectedTemplate = getSelectedTemplate();
 
-  const hostName = getInputValue("smdHostName", "Host Name");
-  const eventReason = getInputValue("smdEventReason", "Event / Reason");
+  const hostName = getInputValue("smdHostName", smdT("hostNameFallback", "Host Name"));
+  const eventReason = getInputValue("smdEventReason", smdT("eventReasonFallback", "Event / Reason"));
   const date = getInputValue("smdDate", "");
-  const city = getInputValue("smdCity", "City");
-  const country = getInputValue("smdCountry", "Country");
+  const city = getInputValue("smdCity", smdT("city", "City"));
+  const country = getInputValue("smdCountry", smdT("country", "Country"));
 
   const backgroundImageUrl = getSmdTemplateBackgroundUrl_(selectedTemplate);
   const brandOverlayUrl = getSmdTemplateBrandOverlayUrl_(selectedTemplate);
@@ -104,7 +112,7 @@ function getPreviewData() {
     city,
     country,
     cityCountry: [city, country].filter(Boolean).join(", "),
-    fixedLabel: FIXED_LABEL,
+    fixedLabel: smdT("formalInvitationToFollow", "Formal Invitation to follow."),
 
     backgroundImageUrl,
     backgroundPath: backgroundImageUrl,
@@ -113,7 +121,7 @@ function getPreviewData() {
   };
 }
 
-function fallbackTemplateHtml(templateLabel = "Save My Date") {
+function fallbackTemplateHtml(templateLabel = smdT("saveMyDate", "Save My Date")) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -206,7 +214,7 @@ function fallbackTemplateHtml(templateLabel = "Save My Date") {
 <body>
   <main class="smd-template-page">
     <section>
-      <div class="eyebrow">Save My Date</div>
+      <div class="eyebrow">${escapeHtml(smdT("saveMyDate", "Save My Date"))}</div>
       <h1>{{hostName}}</h1>
       <p class="event-reason">{{eventReason}}</p>
       <p class="date">{{eventDate}}</p>
@@ -292,11 +300,15 @@ export async function renderSaveMyDatePreview() {
 
 
 
-  if (status) {
-    status.textContent = selectedTemplate
-      ? `Previewing ${selectedTemplate.label}`
-      : "Select a template to preview. A fallback preview is shown for now.";
-  }
+ if (status) {
+  status.textContent = selectedTemplate
+    ? smdT("previewingTemplate", "Previewing {template}")
+        .replace("{template}", selectedTemplate.label || "")
+    : smdT(
+        "selectTemplateFallbackPreview",
+        "Select a template to preview. A fallback preview is shown for now."
+      );
+}
 
   const templateHtml = await fetchTemplateHtml(selectedTemplate);
 
@@ -325,6 +337,7 @@ export function bindSaveMyDatePreview() {
 
   window.addEventListener("smd:template-selected", renderSaveMyDatePreview);
   window.addEventListener("smd:template-cleared", renderSaveMyDatePreview);
+  document.addEventListener("smd:languagechange", renderSaveMyDatePreview);
 
   renderSaveMyDatePreview();
 }

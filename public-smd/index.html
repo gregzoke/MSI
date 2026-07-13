@@ -4,150 +4,219 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-  <title>Save My Date</title>
+  <title data-i18n="saveMyDate">Save My Date</title>
 
   <link rel="stylesheet" href="/css/savemysidate.css" />
 </head>
+
 <body>
   <header class="smd-header">
     <div>
-      <h1><span data-i18n="saveMyDate">Save My Date</span></h1>
-      <p>Simple one-page save-the-date download.</p>
+      <h1>
+        <span data-i18n="saveMyDate">Save My Date</span>
+      </h1>
+
+      <p data-i18n="saveMyDateIntro">
+        Simple one-page save-the-date page.
+      </p>
     </div>
 
-    <button id="smdLogoutBtn" type="button" class="smd-secondary-btn">
+    <button
+      id="smdLogoutBtn"
+      type="button"
+      class="smd-secondary-btn"
+      data-i18n="logout"
+    >
       Logout
     </button>
   </header>
 
   <div class="smd-language-bar">
-  <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
-  <select id="smdLangSelect" aria-label="Language"></select>
+    <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
+
+    <select
+      id="smdLangSelect"
+      aria-label="Language"
+      data-i18n-aria-label="languageLabel"
+    ></select>
   </div>
 
   <main class="smd-page">
     <section class="smd-card">
-      <h2>Create your Save My Date</h2>
+      <h2 data-i18n="createYourSaveMyDate">
+        Create your Save My Date
+      </h2>
 
       <form id="smdForm" class="smd-form">
+        <label for="smdCategory" data-i18n="category">
+          Category
+        </label>
 
-       <label for="smdCategory">Category</label>
-<select id="smdCategory" required>
-  <option value="">Select category</option>
-  <option value="private">Private</option>
-  <option value="corporate">Corporate</option>
-</select>
+        <select id="smdCategory" required>
+          <option value="" data-i18n="selectCategory">
+            Select category
+          </option>
 
-<input id="smdSelectedTemplateId" type="hidden" />
+          <option value="private" data-i18n="private">
+            Private
+          </option>
 
-<section class="smd-template-section">
-  <h3>Choose a template</h3>
-  <p id="smdTemplateStatus" class="smd-muted">Select a category to show templates.</p>
-  <p id="smdSelectedTemplateLabel" class="smd-selected-template-label">No template selected.</p>
+          <option value="corporate" data-i18n="corporate">
+            Corporate
+          </option>
+        </select>
 
-  <div id="smdTemplateGallery" class="smd-template-gallery"></div>
-</section>
+        <input id="smdSelectedTemplateId" type="hidden" />
 
-<label for="smdHostName"><span data-i18n="hostName">Host Name</span></label>
+        <section class="smd-template-section">
+          <h3 data-i18n="chooseTemplate">
+            Choose a template
+          </h3>
 
+          <p
+            id="smdTemplateStatus"
+            class="smd-muted"
+            data-i18n="selectCategoryToShowTemplates"
+          >
+            Select a category to show templates.
+          </p>
+
+          <p
+            id="smdSelectedTemplateLabel"
+            class="smd-selected-template-label"
+            data-i18n="noTemplateSelected"
+          >
+            No template selected.
+          </p>
+
+          <div id="smdTemplateGallery" class="smd-template-gallery"></div>
+        </section>
+
+        <label for="smdHostName" data-i18n="hostName">
+          Host Name
+        </label>
 
         <input id="smdHostName" type="text" maxlength="100" required />
 
-        <label for="smdEventReason"><span data-i18n="eventReason">Event / Reason</span></label>
+        <label for="smdEventReason" data-i18n="eventReason">
+          Event / Reason
+        </label>
+
         <input
           id="smdEventReason"
           name="eventReason"
           type="text"
           maxlength="120"
           placeholder="e.g. Wedding, Birthday Party, Graduation, Product Launch"
+          data-i18n-placeholder="eventReasonPlaceholder"
         />
 
-        <label for="smdDate"><span data-i18n="date">Date</span></label>
+        <label for="smdDate" data-i18n="date">
+          Date
+        </label>
+
         <input id="smdDate" type="date" required />
 
-        <label for="smdCity"><span data-i18n="city">City</span></label>
+        <label for="smdCity" data-i18n="city">
+          City
+        </label>
+
         <input id="smdCity" type="text" maxlength="80" required />
 
-        <label for="smdCountry"><span data-i18n="country">Country</span></label>
+        <label for="smdCountry" data-i18n="country">
+          Country
+        </label>
+
         <input id="smdCountry" type="text" maxlength="80" required />
 
-        <div class="smd-fixed-label">
+        <div class="smd-fixed-label" data-i18n="formalInvitationToFollow">
           Formal Invitation to follow.
         </div>
 
-       <button type="submit" data-i18n="continue">Continue</button>
+        <button type="submit" data-i18n="continue">
+          Continue
+        </button>
       </form>
     </section>
 
-<section class="smd-card smd-preview-card">
-  <h2>Preview</h2>
-  <p id="smdPreviewStatus" class="smd-muted">
-    Select a template to preview.
-  </p>
+    <section class="smd-card smd-preview-card">
+      <h2 data-i18n="preview">
+        Preview
+      </h2>
 
-  <div class="smd-preview-frame-wrap">
-    <iframe
-      id="smdPreviewFrame"
-      class="smd-preview-frame"
-      title="Save My Date Preview"
-      sandbox=""
-    ></iframe>
-  </div>
+      <p
+        id="smdPreviewStatus"
+        class="smd-muted"
+        data-i18n="selectTemplateToPreview"
+      >
+        Select a template to preview.
+      </p>
 
-  <pre id="smdDebugOutput" class="smd-debug"></pre>
-</section>
+      <div class="smd-preview-frame-wrap">
+        <iframe
+          id="smdPreviewFrame"
+          class="smd-preview-frame"
+          title="Save My Date Preview"
+          data-i18n-title="saveMyDatePreview"
+          sandbox=""
+        ></iframe>
+      </div>
 
-<section id="smdPaymentStep" class="smd-card" hidden>
-  <h2>Review and pay</h2>
+      <pre id="smdDebugOutput" class="smd-debug"></pre>
+    </section>
 
-  <p class="smd-muted">
-    Your Save My Date order has been created. Please review the details before payment.
-  </p>
+    <section id="smdPaymentStep" class="smd-card" hidden>
+      <h2 data-i18n="reviewAndPay">
+        Review and pay
+      </h2>
 
-  <div class="smd-summary">
-    <p>
-      <strong>Order ID:</strong>
-      <span id="smdCreatedOrderId">-</span>
-    </p>
+      <p class="smd-muted" data-i18n="reviewBeforePayment">
+        Your Save My Date order has been created. Please review the details before payment.
+      </p>
 
-    <p>
-      <strong>Template:</strong>
-      <span id="smdCreatedTemplateLabel">-</span>
-    </p>
+      <div class="smd-summary">
+        <p>
+          <strong data-i18n="orderId">Order ID</strong><strong>:</strong>
+          <span id="smdCreatedOrderId">-</span>
+        </p>
 
-    <p>
-      <strong>Host Name:</strong>
-      <span id="smdCreatedHostName">-</span>
-    </p>
+        <p>
+          <strong data-i18n="template">Template</strong><strong>:</strong>
+          <span id="smdCreatedTemplateLabel">-</span>
+        </p>
 
-    <p>
-      <strong>Event / Reason:</strong>
-      <span id="smdCreatedEventReason">-</span>
-    </p>
+        <p>
+          <strong data-i18n="hostName">Host Name</strong><strong>:</strong>
+          <span id="smdCreatedHostName">-</span>
+        </p>
 
-    <p>
-      <strong>Date:</strong>
-      <span id="smdCreatedDate">-</span>
-    </p>
+        <p>
+          <strong data-i18n="eventReason">Event / Reason</strong><strong>:</strong>
+          <span id="smdCreatedEventReason">-</span>
+        </p>
 
-    <p>
-      <strong>Location:</strong>
-      <span id="smdCreatedLocation">-</span>
-    </p>
+        <p>
+          <strong data-i18n="date">Date</strong><strong>:</strong>
+          <span id="smdCreatedDate">-</span>
+        </p>
 
-    <p>
-      <strong>Amount:</strong>
-      <span id="smdCreatedAmount">-</span>
-    </p>
-  </div>
+        <p>
+          <strong data-i18n="location">Location</strong><strong>:</strong>
+          <span id="smdCreatedLocation">-</span>
+        </p>
 
-  <p id="smdPaymentStatus" class="smd-muted"></p>
+        <p>
+          <strong data-i18n="amount">Amount</strong><strong>:</strong>
+          <span id="smdCreatedAmount">-</span>
+        </p>
+      </div>
 
-  <button id="smdPayNowBtn" type="button" data-i18n="proceedToPayment">
-  Proceed to payment
-</button>
-</section>
+      <p id="smdPaymentStatus" class="smd-muted"></p>
 
+      <button id="smdPayNowBtn" type="button" data-i18n="proceedToPayment">
+        Proceed to payment
+      </button>
+    </section>
   </main>
 
   <script type="module" src="/modules/smd-form.js"></script>

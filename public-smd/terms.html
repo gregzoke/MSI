@@ -3,32 +3,58 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Terms & Conditions - Save My Date</title>
+
+  <title data-i18n="termsTitle">
+    Terms & Conditions - Save My Date
+  </title>
+
   <link rel="stylesheet" href="/css/savemysidate.css" />
 </head>
+
 <body>
+  <div class="smd-language-bar">
+    <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
+
+    <select
+      id="smdLangSelect"
+      aria-label="Language"
+      data-i18n-aria-label="languageLabel"
+    ></select>
+  </div>
+
   <main class="smd-page">
     <section class="smd-card">
-      <h1>Terms & Conditions</h1>
+      <h1 data-i18n="termsHeading">
+        Terms & Conditions
+      </h1>
 
-      <p>Last updated: 30 June 2026</p>
+      <p data-i18n="lastUpdated">
+        Last updated: 30 June 2026
+      </p>
 
-      <p>
+      <p data-i18n="termsPara1">
         Save My Date allows hosts to create and share online date notices.
         Guests may submit availability responses such as Yes, No, or Maybe.
       </p>
 
-      <p>
+      <p data-i18n="termsPara2">
         By submitting a response, you confirm that the information you provide
         is accurate to the best of your knowledge and may be shared with the host
         of the Save My Date page.
       </p>
 
-      <p>
+      <p data-i18n="termsPara3">
         This page is a starter version and should be replaced with final
         lawyer-reviewed terms before public launch.
       </p>
     </section>
   </main>
+
+  <script type="module">
+    import { initSmdI18n } from "/modules/smd-i18n.js";
+    document.addEventListener("DOMContentLoaded", () => {
+      initSmdI18n();
+    });
+  </script>
 </body>
 </html>

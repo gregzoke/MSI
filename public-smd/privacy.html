@@ -3,33 +3,59 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Privacy Notice - Save My Date</title>
+
+  <title data-i18n="privacyTitle">
+    Privacy Notice - Save My Date
+  </title>
+
   <link rel="stylesheet" href="/css/savemysidate.css" />
 </head>
+
 <body>
+  <div class="smd-language-bar">
+    <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
+
+    <select
+      id="smdLangSelect"
+      aria-label="Language"
+      data-i18n-aria-label="languageLabel"
+    ></select>
+  </div>
+
   <main class="smd-page">
     <section class="smd-card">
-      <h1>Privacy Notice</h1>
+      <h1 data-i18n="privacyHeading">
+        Privacy Notice
+      </h1>
 
-      <p>Last updated: 30 June 2026</p>
+      <p data-i18n="lastUpdated">
+        Last updated: 30 June 2026
+      </p>
 
-      <p>
+      <p data-i18n="privacyPara1">
         When you submit a Save My Date response, we may collect your name,
         email address, attendance answer, optional note, submission time, and
         browser user-agent.
       </p>
 
-      <p>
+      <p data-i18n="privacyPara2">
         Your response is made available to the host who shared the Save My Date
         link with you. We use this information to provide the Save My Date
         response collection service.
       </p>
 
-      <p>
+      <p data-i18n="privacyPara3">
         This page is a starter version and should be replaced with final
         lawyer-reviewed privacy wording before public launch.
       </p>
     </section>
   </main>
+
+  <script type="module">
+    import { initSmdI18n } from "/modules/smd-i18n.js";
+    document.addEventListener("DOMContentLoaded", () => {
+      initSmdI18n();
+    });
+  </script>
 </body>
 </html>

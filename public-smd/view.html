@@ -3,27 +3,53 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Save My Date</title>
+
+  <title data-i18n="saveMyDate">
+    Save My Date
+  </title>
+
   <link rel="stylesheet" href="/css/savemysidate.css" />
 </head>
+
 <body>
+  <div class="smd-language-bar">
+    <label for="smdLangSelect" data-i18n="languageLabel">Language</label>
+
+    <select
+      id="smdLangSelect"
+      aria-label="Language"
+      data-i18n-aria-label="languageLabel"
+    ></select>
+  </div>
+
   <main class="smd-page">
     <section class="smd-card">
-      <h1>Save My Date</h1>
-      <p id="smdPublicStatus" class="smd-muted">Loading...</p>
+      <h1 data-i18n="saveMyDate">
+        Save My Date
+      </h1>
+
+      <p id="smdPublicStatus" class="smd-muted" data-i18n="loading">
+        Loading...
+      </p>
 
       <iframe
         id="smdPublicPreviewFrame"
         title="Save My Date preview"
+        data-i18n-title="saveMyDatePreviewTitle"
         class="smd-preview-frame"
       ></iframe>
     </section>
 
     <section id="smdPublicResponseSection" class="smd-card" hidden>
-      <h2>Can you make it?</h2>
+      <h2 data-i18n="canYouMakeIt">
+        Can you make it?
+      </h2>
 
       <form id="smdPublicResponseForm">
-        <label for="smdResponderName">Your name</label>
+        <label for="smdResponderName" data-i18n="yourName">
+          Your name
+        </label>
+
         <input
           id="smdResponderName"
           name="name"
@@ -32,41 +58,51 @@
           required
         />
 
-        <label for="smdResponderEmail">Your email</label>
+        <label for="smdResponderEmail" data-i18n="yourEmail">
+          Your email
+        </label>
+
         <input
           id="smdResponderEmail"
           name="email"
           type="email"
           maxlength="180"
           placeholder="Optional"
+          data-i18n-placeholder="optional"
         />
 
         <fieldset class="smd-fieldset">
-          <legend>Your answer</legend>
+          <legend data-i18n="yourAnswer">
+            Your answer
+          </legend>
 
           <label>
             <input type="radio" name="answer" value="yes" required />
-            Yes
+            <span data-i18n="yes">Yes</span>
           </label>
 
           <label>
             <input type="radio" name="answer" value="no" required />
-            No
+            <span data-i18n="no">No</span>
           </label>
 
           <label>
             <input type="radio" name="answer" value="maybe" required />
-            Maybe
+            <span data-i18n="maybe">Maybe</span>
           </label>
         </fieldset>
 
-        <label for="smdResponderNote">Note</label>
+        <label for="smdResponderNote" data-i18n="yourNote">
+          Note
+        </label>
+
         <textarea
           id="smdResponderNote"
           name="note"
           maxlength="500"
           rows="4"
           placeholder="Optional"
+          data-i18n-placeholder="optional"
         ></textarea>
 
         <label class="smd-consent-row">
@@ -76,17 +112,18 @@
             type="checkbox"
             required
           />
+
           <span>
-            I agree to the
-            <a href="/terms.html" target="_blank" rel="noopener">Terms & Conditions</a>
-            and
-            <a href="/privacy.html" target="_blank" rel="noopener">Privacy Notice</a>.
+            <span data-i18n="iAgreeToThe">I agree to the</span>
+            <a href="/terms.html" target="_blank" rel="noopener" data-i18n="termsAndConditions">Terms & Conditions</a>
+            <span data-i18n="and">and</span>
+            <a href="/privacy.html" target="_blank" rel="noopener" data-i18n="privacyNotice">Privacy Notice</a>.
           </span>
         </label>
 
         <p id="smdPublicResponseStatus" class="smd-muted"></p>
 
-        <button type="submit">
+        <button type="submit" data-i18n="submitResponse">
           Submit response
         </button>
       </form>

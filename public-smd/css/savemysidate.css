@@ -11,6 +11,35 @@ body {
   color: #172033;
 }
 
+
+.smd-language-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  width: min(1100px, calc(100% - 32px));
+  margin: 18px auto 0;
+}
+
+.smd-language-bar label {
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.smd-language-bar select {
+  min-width: 150px;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid rgba(15, 23, 42, 0.18);
+  border-radius: 0.65rem;
+  background: #ffffff;
+}
+
+html[dir="rtl"] .smd-response-table th,
+html[dir="rtl"] .smd-response-table td {
+  text-align: right;
+}
+
+
 .smd-header {
   display: flex;
   justify-content: space-between;
