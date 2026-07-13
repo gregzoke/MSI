@@ -80,7 +80,7 @@ const { FieldValue } = require("firebase-admin/firestore");
  */
 const REGION = process.env.FUNCTION_REGION || "europe-west1";
 const functionsV1 = require("firebase-functions/v1");
-const { onRequest: onRequestV2 } = require("firebase-functions/v2/https");
+const { onRequest: onRequestV2, onCall, HttpsError } = require("firebase-functions/v2/https");
 const { setGlobalOptions } = require("firebase-functions/v2");
 const { defineString, defineSecret } = require("firebase-functions/params");
 
@@ -97,7 +97,7 @@ const stripeFactory = require("stripe");
 //******************************************************** */
 
 // Top of functions/index.js
-console.log("[BUILD] index.js generatePdfsAndExportToDrive 2026-01-25 vX");
+console.log("[BUILD] index.js pdf-support-terminal-failures 2026-06-17 v3");
 
 const admin = require("firebase-admin");
 const functions = require("firebase-functions");
@@ -156,6 +156,8 @@ console.log("[BOOT] projectId:", firebaseProjectId, "databaseURL:", databaseURL,
 // Load the downloaded service account JSON from the functions folder.
 // File: functions/support-email-service-account.json
 const supportEmailServiceAccount = require("./support-email-service-account.json");
+
+const { getEmailTemplate, normalizeEmailLanguage, renderTemplate } = require("./email-templates");
 
 const invipdfs = require("./invipdfs");
 
@@ -386,6 +388,7 @@ function computeHostNameForTicket(tVal) {
 
   // fallback “host” fields if you store them differently
   const host = String(
+    f.otherInvitationLabel ||
     f.name1 ||
     f.birthdayName ||
     f.hostName ||
@@ -421,19 +424,32 @@ function applyCors_(req, res) {
   const origin = req.get("origin") || "";
 
   const allow = new Set([
-    // PROD
-    "https://www.myspecialinvitation.com",
-    "https://myspecialinvitation-1c8dd.web.app",
-    "https://myspecialinvitation-1c8dd.firebaseapp.com",
+  // MSI PROD
+  "https://www.myspecialinvitation.com",
+  "https://myspecialinvitation.com",
+  "https://myspecialinvitation-1c8dd.web.app",
+  "https://myspecialinvitation-1c8dd.firebaseapp.com",
 
-    // DEV ✅
-    "https://myspecialinvitation-dev.web.app",
-    "https://myspecialinvitation-dev.firebaseapp.com",
+  // Save My Date PROD
+  "https://www.savemysidate.com",
+  "https://savemysidate.com",
+  "https://savemysidate-721a9.web.app",
+  "https://savemysidate-721a9.firebaseapp.com",
 
-    // Local
-    "http://localhost:5000",
-    "http://127.0.0.1:5000",
-  ]);
+  // MSI DEV
+  "https://myspecialinvitation-dev.web.app",
+  "https://myspecialinvitation-dev.firebaseapp.com",
+
+  // Save My Date DEV
+  "https://savemysidate-dev.web.app",
+  "https://savemysidate-dev.firebaseapp.com",
+
+  // Local
+  "http://localhost:5000",
+  "http://127.0.0.1:5000",
+  "http://localhost:5002",
+  "http://127.0.0.1:5002",
+]);
 
   if (origin && allow.has(origin)) {
     res.set("Access-Control-Allow-Origin", origin);
@@ -442,6 +458,9 @@ function applyCors_(req, res) {
 
   res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
   res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+  res.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Firebase-AppCheck");
+
   res.set("Access-Control-Max-Age", "3600");
 
   if (req.method === "OPTIONS") {
@@ -618,13 +637,15 @@ async function getRendererEndpointUrl_(rendererId) {
   const rid = String(rendererId || "gasA").trim();
   const tail = (s) => String(s || "").slice(-18);
 
-  // 1) Env source of truth
+  await refreshRendererCache_(true);
+
+  // 1) RTDB source of truth
+  const cacheUrl = String(_rendererCache?.map?.[rid]?.endpointUrl || "").trim();
+
+  // 2) Legacy env fallback
   const envUrlDefault = String(process.env.PDF_OVERLAY_RENDERER_URL || "").trim();
   const envUrlA = String(process.env.PDF_OVERLAY_RENDERER_URL_A || envUrlDefault || "").trim();
   const envUrlB = String(process.env.PDF_OVERLAY_RENDERER_URL_B || "").trim();
-
-  // 2) Cache (legacy) — log it but DO NOT let it override gasB
-  const cacheUrl = String(_rendererCache?.map?.[rid]?.endpointUrl || "").trim();
 
   console.log("[PDF] endpointUrl sources:", {
     rid,
@@ -632,14 +653,17 @@ async function getRendererEndpointUrl_(rendererId) {
     envDefaultTail: tail(envUrlDefault),
     envATail: tail(envUrlA),
     envBTail: tail(envUrlB),
+    source: cacheUrl ? "RTDB pdfRenderers endpointUrl" : "env fallback",
   });
 
+  if (cacheUrl) return cacheUrl;
+
   if (rid === "gasB") {
-    if (!envUrlB) throw new Error("Missing env PDF_OVERLAY_RENDERER_URL_B at runtime");
-    return envUrlB; // never use cache for gasB
+    if (!envUrlB) throw new Error("Missing endpointUrl for gasB: no RTDB endpointUrl and no env PDF_OVERLAY_RENDERER_URL_B");
+    return envUrlB;
   }
 
-  if (!envUrlA) throw new Error("Missing env PDF_OVERLAY_RENDERER_URL_A (or default) at runtime");
+  if (!envUrlA) throw new Error("Missing endpointUrl for gasA: no RTDB endpointUrl and no env PDF_OVERLAY_RENDERER_URL_A/default");
   return envUrlA;
 }
 
@@ -665,7 +689,9 @@ function familyFromTypeKey_(typeKey) {
     anniversary: "annitmplts",
     christian: "christmplts",
     muslim: "musltmplts",
+    jewish: "jwishtmplts",
     judea: "jwishtmplts",
+    buddhist: "buddtmplts",
     buddha: "buddtmplts",
     graduation: "gradtmplts",
     funeral: "funrtmplts",
@@ -676,6 +702,7 @@ function familyFromTypeKey_(typeKey) {
     inauguration: "inagtmplts",
     seminar: "smnrtmplts",
     yearendparty: "yendptytmplts",
+    others: "othstmplts",
     other: "othstmplts",
   };
 
@@ -688,13 +715,15 @@ function familyFromTypeKey_(typeKey) {
 function gasUrlForRenderer_(rendererId) {
   const rid = String(rendererId || "gasA").trim();
 
-  // Keep the legacy var as fallback (firebase deploy may still require it)
-  const urlDefault = String(process.env.PDF_OVERLAY_RENDERER_URL || "").trim();
+  const cacheUrl = String(_rendererCache?.map?.[rid]?.endpointUrl || "").trim();
+  if (cacheUrl) return cacheUrl;
 
+  // Legacy env fallback
+  const urlDefault = String(process.env.PDF_OVERLAY_RENDERER_URL || "").trim();
   const urlA = String(process.env.PDF_OVERLAY_RENDERER_URL_A || urlDefault || "").trim();
   const urlB = String(process.env.PDF_OVERLAY_RENDERER_URL_B || "").trim();
 
-  if (rid === "gasB") return urlB || urlA;   // if B missing, fall back to A
+  if (rid === "gasB") return urlB || urlA;
   return urlA;
 }
 
@@ -716,6 +745,8 @@ async function peekRendererQuota_(rendererId) {
  * - if both exhausted, choose earliest nextResetAt (or default gasA)
  */
 async function pickRendererForJob_() {
+  await refreshRendererCache_(true);
+
   const candidates = [];
 
   // optional: define the “tie band” where we spread load instead of always picking gasA
@@ -911,7 +942,7 @@ function computeInviteTitle_(tVal) {
 
   if (bride && groom) return `${bride} & ${groom}`;
 
-  const one = String(f.name || f.primaryName || "").trim();
+  const one = String(f.otherInvitationLabel || f.name1 || f.name || f.primaryName || "").trim();
   const two = String(f.secondaryName || "").trim();
   if (one && two) return `${one} & ${two}`;
 
@@ -1106,6 +1137,297 @@ function sendSupportEmailWithTimeout(options, ms = 8000) {
 }
 
 
+
+// ================= PDF terminal-failure support handling =================
+const PDF_FAILURE_NOTIFY_LOCK_MS = 15 * 60 * 1000;
+
+function getPdfSupportEmail_() {
+  return String(
+    process.env.PDF_SUPPORT_EMAIL ||
+    "support@myspecialinvitation.com"
+  ).trim();
+}
+
+function buildPdfSupportCode_(ticketId, jobId) {
+  return `PDF-${String(ticketId || "UNKNOWN").trim()}-${String(jobId || "UNKNOWN").trim()}`;
+}
+
+function buildPdfPublicFailureMessage_(supportCode) {
+  const refText = supportCode ? ` Reference: ${supportCode}.` : "";
+  return (
+    "PDF generation could not be completed. " +
+    "The MySpecialInvitation administration team has been notified and will review this invitation. " +
+    "No further action is required at the moment." +
+    refText
+  );
+}
+
+function pdfFailureNotificationRef_(ticketId) {
+  return admin.database().ref(`tickets/${ticketId}/pdf/supportNotification`);
+}
+
+async function claimPdfFailureNotification_(ticketId, jobId, supportCode) {
+  const ref = pdfFailureNotificationRef_(ticketId);
+  const now = Date.now();
+  const to = getPdfSupportEmail_();
+
+  const tx = await ref.transaction((cur) => {
+    const current = cur || {};
+
+    if (
+      String(current.jobId || "") === String(jobId || "") &&
+      current.state === "sent"
+    ) {
+      return;
+    }
+
+    if (
+      String(current.jobId || "") === String(jobId || "") &&
+      current.state === "sending" &&
+      Number(current.lockedAt || 0) > 0 &&
+      now - Number(current.lockedAt || 0) < PDF_FAILURE_NOTIFY_LOCK_MS
+    ) {
+      return;
+    }
+
+    return {
+      state: "sending",
+      jobId: String(jobId || ""),
+      supportCode: String(supportCode || ""),
+      to,
+      lockedAt: now,
+      attemptedAt: now,
+      error: null,
+    };
+  });
+
+  return {
+    claimed: tx.committed === true,
+    ref,
+    to,
+  };
+}
+
+async function notifyPdfGenerationFailureOnce_({
+  ticketId,
+  jobId,
+  rendererId,
+  ticket,
+  job,
+  technicalError,
+  supportCode,
+}) {
+  const claim = await claimPdfFailureNotification_(
+    ticketId,
+    jobId,
+    supportCode
+  );
+
+  if (!claim.claimed) {
+    console.log("[pdfFailureSupport] skipped; already sent or locked", {
+      ticketId,
+      jobId,
+      supportCode,
+    });
+    return { sent: false, reason: "already_sent_or_locked" };
+  }
+
+  const results = job?.results || {};
+  const errorRows = Object.entries(results)
+    .map(([index, row]) => ({
+      index,
+      guestName: String(row?.guestName || ""),
+      error: String(row?.error || ""),
+      status: String(row?.status || ""),
+    }))
+    .filter((row) => row.error || row.status.toLowerCase() === "error")
+    .slice(0, 5);
+
+  const errorList = errorRows.length
+    ? errorRows.map((row) => `
+        <li>
+          <strong>Index:</strong> ${escHtml_(row.index)}<br>
+          <strong>Guest:</strong> ${escHtml_(row.guestName || "-")}<br>
+          <strong>Error:</strong> ${escHtml_(row.error || "-")}
+        </li>
+      `).join("")
+    : "<li>No result-row error was captured.</li>";
+
+  const html = `
+    <h2>MSI PDF generation requires administration review</h2>
+    <p><strong>Project:</strong> ${escHtml_(firebaseProjectId)}</p>
+    <p><strong>Ticket ID:</strong> ${escHtml_(ticketId)}</p>
+    <p><strong>Job ID:</strong> ${escHtml_(jobId)}</p>
+    <p><strong>Renderer:</strong> ${escHtml_(rendererId || "-")}</p>
+    <p><strong>Owner email:</strong> ${escHtml_(ticket?.ownerEmail || ticket?.access?.ownerEmail || "-")}</p>
+    <p><strong>Invitation type:</strong> ${escHtml_(ticket?.invitationType || ticket?.form?.type || ticket?.form?.typeKey || "-")}</p>
+    <p><strong>Template ID:</strong> ${escHtml_(ticket?.templateId || ticket?.form?.selectedTemplateId || ticket?.form?.templateId || "-")}</p>
+    <p><strong>Support code:</strong> ${escHtml_(supportCode)}</p>
+
+    <h3>Technical error</h3>
+    <pre style="white-space:pre-wrap;">${escHtml_(String(technicalError || "Unknown PDF failure").slice(0, 4000))}</pre>
+
+    <h3>Error samples</h3>
+    <ol>${errorList}</ol>
+  `;
+
+  try {
+    await sendSupportEmailWithTimeout(
+      {
+        to: [claim.to],
+        subject: `[MSI PDF failure] ${ticketId} · ${supportCode}`,
+        html,
+        replyTo: claim.to,
+      },
+      15000
+    );
+
+    await claim.ref.update({
+      state: "sent",
+      sentAt: Date.now(),
+      lockedAt: 0,
+      error: null,
+    });
+
+    return { sent: true, to: claim.to };
+  } catch (err) {
+    const msg = String(err?.message || err);
+
+    await claim.ref.update({
+      state: "error",
+      error: msg.slice(0, 2000),
+      errorAt: Date.now(),
+      lockedAt: 0,
+    });
+
+    console.error("[pdfFailureSupport] notification failed", {
+      ticketId,
+      jobId,
+      supportCode,
+      error: msg,
+    });
+
+    return { sent: false, reason: "send_failed", error: msg };
+  }
+}
+
+async function markPdfFailureSupportRequired_({
+  ticketId,
+  jobId,
+  rendererId,
+  technicalError,
+  ticket = null,
+  job = null,
+  jobStatus = "error",
+}) {
+  const tid = String(ticketId || "").trim();
+  const jid = String(jobId || "UNKNOWN").trim() || "UNKNOWN";
+
+  if (!tid) {
+    throw new Error("Cannot mark PDF support-required without ticketId.");
+  }
+
+  let ticketVal = ticket;
+  if (!ticketVal) {
+    const ticketSnap = await admin.database().ref(`tickets/${tid}`).get();
+    ticketVal = ticketSnap.exists() ? (ticketSnap.val() || {}) : {};
+  }
+
+  let jobVal = job;
+  if (!jobVal && jid !== "UNKNOWN") {
+    const jobSnap = await admin.database().ref(`pdfJobs/${jid}`).get();
+    jobVal = jobSnap.exists() ? (jobSnap.val() || {}) : {};
+  }
+  jobVal = jobVal || {};
+
+  const results = jobVal.results || {};
+  const rows = Object.values(results);
+  const doneCount = rows.filter(
+    (row) => String(row?.status || "").toLowerCase() === "done"
+  ).length;
+  const resultErrorCount = rows.filter(
+    (row) =>
+      String(row?.status || "").toLowerCase() === "error" ||
+      Boolean(row?.error)
+  ).length;
+  const requestedCount =
+    Number(jobVal.requestedCount || 0) ||
+    Number(ticketVal?.pdf?.requestedCount || 0) ||
+    (Array.isArray(jobVal.guests)
+      ? jobVal.guests.length
+      : Object.keys(jobVal.guests || {}).length) ||
+    0;
+  const errorCount = Math.max(
+    resultErrorCount,
+    Number(jobVal.errorCount || 0),
+    1
+  );
+
+  const finalRendererId = String(
+    rendererId ||
+    jobVal.rendererId ||
+    ticketVal?.pdf?.rendererId ||
+    "gasA"
+  ).trim() || "gasA";
+
+  const supportCode = buildPdfSupportCode_(tid, jid);
+  const publicError = buildPdfPublicFailureMessage_(supportCode);
+  const now = Date.now();
+  const technicalMessage = String(
+    technicalError ||
+    ticketVal?.pdf?.lastError ||
+    "PDF generation ended in a terminal error state."
+  );
+
+  await admin.database().ref(`tickets/${tid}/pdf`).update({
+    status: "error",
+    jobStatus,
+    latestJobId: jid === "UNKNOWN"
+      ? (ticketVal?.pdf?.latestJobId || null)
+      : jid,
+    rendererId: finalRendererId,
+    requestedCount,
+    doneCount,
+    errorCount,
+    nextRunAt: 0,
+    updatedAt: now,
+    publicStatus: "support_required",
+    canRetry: false,
+    publicError,
+    supportCode,
+    supportContact: getPdfSupportEmail_(),
+    supportRequestedAt: now,
+    lastError: technicalMessage.slice(0, 4000),
+  });
+
+  if (jid !== "UNKNOWN") {
+    await admin.database().ref(`pdfJobs/${jid}`).update({
+      status: "error",
+      mode: "failed",
+      nextRunAt: 0,
+      updatedAt: now,
+    });
+  }
+
+  await notifyPdfGenerationFailureOnce_({
+    ticketId: tid,
+    jobId: jid,
+    rendererId: finalRendererId,
+    ticket: ticketVal,
+    job: jobVal,
+    technicalError: technicalMessage,
+    supportCode,
+  });
+
+  return {
+    supportCode,
+    publicError,
+    rendererId: finalRendererId,
+  };
+}
+// ================= END PDF terminal-failure support handling =================
+
+
 //This uses existing Gmail/support email infrastructure. 
 // The backend already has sendSupportEmailWithTimeout(...), 
 // which wraps sendSupportEmail(...) and sends via support@myspecialinvitation.com.
@@ -1115,6 +1437,142 @@ const PAYMENT_CONFIRMATION_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 function paymentConfirmationStatusRef_(ticketId) {
   return admin.database().ref(`tickets/${ticketId}/payment/confirmationEmail`);
 }
+
+
+
+const SCANNER_ACTIVATION_EMAIL_LOCK_MS = 5 * 60 * 1000; // 5 minutes
+
+function scannerActivationEmailRef_(ownerUid, entitlementId) {
+  return admin.database().ref(
+    `scannerEntitlements/${ownerUid}/${entitlementId}/payment/activationEmail`
+  );
+}
+
+async function claimScannerActivationEmailSend_(ownerUid, entitlementId, source = "scanner-payment-trigger") {
+  const ref = scannerActivationEmailRef_(ownerUid, entitlementId);
+  const now = Date.now();
+  const attemptId = `SCNACT-${now}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const tx = await ref.transaction((cur) => {
+    if (cur?.state === "sent") return;
+
+    if (
+      cur?.state === "sending" &&
+      cur?.lockedAt &&
+      now - Number(cur.lockedAt) < SCANNER_ACTIVATION_EMAIL_LOCK_MS
+    ) {
+      return;
+    }
+
+    return {
+      state: "sending",
+      lockedAt: now,
+      attemptId,
+      source,
+    };
+  });
+
+  return {
+    ok: tx.committed === true,
+    attemptId,
+  };
+}
+
+async function markScannerActivationEmailSent_(ownerUid, entitlementId, attemptId, to) {
+  await scannerActivationEmailRef_(ownerUid, entitlementId).update({
+    state: "sent",
+    sentAt: Date.now(),
+    attemptId,
+    to,
+    error: null,
+  });
+}
+
+async function markScannerActivationEmailFailed_(ownerUid, entitlementId, attemptId, err) {
+  await scannerActivationEmailRef_(ownerUid, entitlementId).update({
+    state: "error",
+    lockedAt: 0,
+    attemptId,
+    errorAt: Date.now(),
+    error: String(err?.message || err),
+  });
+}
+
+async function notifyScannerEntitlementActivatedOnce_({
+  ownerUid,
+  entitlementId,
+  entitlement,
+  scopeId,
+  source = "scanner-payment-trigger",
+}) {
+  const claim = await claimScannerActivationEmailSend_(ownerUid, entitlementId, source);
+  if (!claim.ok) {
+    return { sent: false, reason: "already_sent_or_locked" };
+  }
+
+  const to = String(entitlement?.ownerEmail || "").trim();
+  if (!to) {
+    const err = new Error("Missing owner email for scanner activation email.");
+    await markScannerActivationEmailFailed_(ownerUid, entitlementId, claim.attemptId, err);
+    return { sent: false, reason: "missing_email" };
+  }
+
+  const planLabel = String(entitlement?.planLabel || entitlement?.planCode || "MSI QR");
+  const scanAllowance = Number(entitlement?.scanAllowance || 0);
+  const maxDelegateSeats = Number(entitlement?.maxDelegateSeats || 0);
+  const validTo = Number(entitlement?.validTo || 0);
+
+  const scannerUrl = getScannerLandingUrlForProject_();
+  const delegatesUrl = scannerUrl.replace("/scanner.html", "/delegates.html");
+
+  const preferredLanguage = normalizeEmailLanguage(
+    entitlement?.preferredLanguage || "en"
+  );
+
+  const localeForDates = preferredLanguage === "it" ? "it-IT" : "en-GB";
+
+  const validToText = validTo
+    ? new Date(validTo).toLocaleString(localeForDates)
+    : "-";
+
+  const template = getEmailTemplate("scanner_activation", preferredLanguage);
+
+  const vars = {
+    entitlementId: escHtml_(entitlementId),
+    planLabel: escHtml_(planLabel),
+    scanAllowance: String(scanAllowance),
+    maxDelegateSeats: String(maxDelegateSeats),
+    validTo: escHtml_(validToText),
+    scopeId: escHtml_(scopeId || "-"),
+    scannerUrl: escHtml_(scannerUrl),
+    delegatesUrl: escHtml_(delegatesUrl)
+  };
+
+  const subject = renderTemplate(template.subject, vars);
+  const html = renderTemplate(template.html, vars);
+
+
+  try {
+    await sendSupportEmailWithTimeout(
+      {
+        to,
+        subject,
+        html,
+        replyTo: "support@myspecialinvitation.com",
+      },
+      15000
+    );
+
+    await markScannerActivationEmailSent_(ownerUid, entitlementId, claim.attemptId, to);
+    return { sent: true };
+  } catch (err) {
+    await markScannerActivationEmailFailed_(ownerUid, entitlementId, claim.attemptId, err);
+    return { sent: false, reason: "send_failed", error: err?.message || String(err) };
+  }
+}
+
+
+
 
 async function claimPaymentConfirmationSend_(ticketId, source = "paid-status-trigger") {
   const ref = paymentConfirmationStatusRef_(ticketId);
@@ -1185,6 +1643,7 @@ function resolveInvitationDisplayNameForPayment_(ticket) {
   if (bride && groom) return `${bride} & ${groom}`;
 
   const one = String(
+    f.otherInvitationLabel ||
     f.name1 ||
     f.birthdayName ||
     f.hostName ||
@@ -1228,12 +1687,12 @@ function resolvePaymentConfirmationSummary_(ticket) {
     amountMinor > 0
       ? amountMinor / 100
       : Number(
-          payment.amountPaid ||
-          access.amountPaid ||
-          payment.amountDue ||
-          commercial.finalAmount ||
-          0
-        );
+        payment.amountPaid ||
+        access.amountPaid ||
+        payment.amountDue ||
+        commercial.finalAmount ||
+        0
+      );
 
   const provider = String(
     payment.provider ||
@@ -1287,20 +1746,20 @@ async function notifyHostPaymentConfirmationOnce_({
   }
 
   const summary = resolvePaymentConfirmationSummary_(ticket);
-   
+
 
   console.log("[paymentConfirmation] summary:", {
-  ticketId,
-  amount: summary.amount,
-  amountMinor: summary.amountMinor,
-  amountText: summary.amountText,
-  provider: summary.provider,
-  paymentRef: summary.paymentRef,
-  paymentKeys: Object.keys(ticket?.payment || {}),
-  accessKeys: Object.keys(ticket?.access || {}),
-  commercialFinalAmount: ticket?.commercial?.finalAmount || null,
-  commercialFinalAmountMinor: ticket?.commercial?.finalAmountMinor || null,
-});
+    ticketId,
+    amount: summary.amount,
+    amountMinor: summary.amountMinor,
+    amountText: summary.amountText,
+    provider: summary.provider,
+    paymentRef: summary.paymentRef,
+    paymentKeys: Object.keys(ticket?.payment || {}),
+    accessKeys: Object.keys(ticket?.access || {}),
+    commercialFinalAmount: ticket?.commercial?.finalAmount || null,
+    commercialFinalAmountMinor: ticket?.commercial?.finalAmountMinor || null,
+  });
 
 
   const invitationType = String(
@@ -1616,6 +2075,7 @@ async function notifyHostPaymentReceiptOnce_({
   ).trim();
 
   const names = String(
+    ticket?.form?.otherInvitationLabel ||
     ticket?.form?.name1 ||
     ticket?.form?.birthdayName ||
     ticket?.form?.bride ||
@@ -1766,12 +2226,19 @@ function normalizeB64_(s) {
     .replace(/^data:image\/jpg;base64,/i, "");
 }
 
+function encodeMimeHeaderUtf8_(value) {
+  const s = String(value || "");
+  if (!/[^\x00-\x7F]/.test(s)) return s; // ASCII only → leave as-is
+
+  const b64 = Buffer.from(s, "utf8").toString("base64");
+  return `=?UTF-8?B?${b64}?=`;
+}
 
 
 // Build RFC822 raw email for Gmail API (multipart/alternative)
 function makeRawEmail({ from, to, subject, html, text, replyTo, messageIdDomain }) {
   const toHeader = Array.isArray(to) ? to.join(", ") : String(to || "");
-  const safeSubject = sanitizeSubject(subject);
+  const safeSubject = encodeMimeHeaderUtf8_(sanitizeSubject(subject));
   const boundary = `=_msi_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 
   // Ensure we always have a text part
@@ -1905,6 +2372,909 @@ async function requireAuthUid(req) {
   if (!decoded?.uid) throw new Error("Invalid auth token");
   return decoded.uid;
 }
+
+/* ============================================================
+   SAVE MY DATE - ORDER CREATION
+   Product: savemydate
+   RTDB:
+   - saveMyDateOrders/{orderId}
+   - saveMyDateOrdersByUid/{uid}/{orderId}
+   ============================================================ */
+
+async function requireAuthUserForSmd_(req) {
+  const h = req.headers.authorization || "";
+  const m = String(h).match(/^Bearer\s+(.+)$/i);
+
+  if (!m) {
+    const err = new Error("Missing Authorization Bearer token");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const decoded = await admin.auth().verifyIdToken(m[1]);
+
+  if (!decoded?.uid) {
+    const err = new Error("Invalid auth token");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  return {
+    uid: decoded.uid,
+    email: decoded.email || "",
+    decoded
+  };
+}
+
+function smdCleanString_(value, maxLen = 200) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, maxLen);
+}
+
+function smdCleanDate_(value) {
+  const s = smdCleanString_(value, 20);
+
+  // Expected frontend format: YYYY-MM-DD
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return "";
+  }
+
+  return s;
+}
+
+function smdGenerateOrderId_() {
+  return `SMD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function smdValidateCategory_(category) {
+  const c = smdCleanString_(category, 40).toLowerCase();
+
+  if (!["private", "corporate"].includes(c)) {
+    const err = new Error("Invalid Save My Date category.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return c;
+}
+
+function smdValidateTemplate_(category, template = {}) {
+  const templateId = smdCleanString_(template.templateId || "", 80);
+  const label = smdCleanString_(template.label || "", 120);
+  const thumbnailPath = smdCleanString_(template.thumbnailPath || "", 500);
+  const htmlPath = smdCleanString_(template.htmlPath || "", 500);
+
+  if (!templateId || !htmlPath) {
+    const err = new Error("Missing Save My Date template.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const privateOk = category === "private" && /^smdprvmsit\d{1,2}$/.test(templateId);
+  const corporateOk = category === "corporate" && /^smdcorpmsit\d{1,2}$/.test(templateId);
+
+  if (!privateOk && !corporateOk) {
+    const err = new Error("Selected template does not match selected category.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return {
+    templateId,
+    label,
+    thumbnailPath,
+    htmlPath
+  };
+}
+
+function smdBuildOrderFromPayload_({ payload, authUser }) {
+  const now = Date.now();
+
+  const category = smdValidateCategory_(payload?.category);
+  const template = smdValidateTemplate_(category, payload?.template || {});
+
+  const formIn = payload?.form || {};
+
+  const hostName = smdCleanString_(formIn.hostName, 120);
+  const eventReason = smdCleanString_(formIn.eventReason || formIn.eventName || "", 120);
+  const date = smdCleanDate_(formIn.date);
+  const city = smdCleanString_(formIn.city, 100);
+  const country = smdCleanString_(formIn.country, 100);
+  const cityCountry = [city, country].filter(Boolean).join(", ");
+
+  if (!hostName || !date || !city || !country) {
+    const err = new Error("Missing required Save My Date form fields.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const orderId = smdGenerateOrderId_();
+
+  // Temporary MVP price placeholder.
+  // We can adjust this before Stripe integration.
+  const currency = "EUR";
+  const finalAmountMinor = 999;
+  const finalAmount = finalAmountMinor / 100;
+
+  return {
+    orderId,
+    product: "savemydate",
+
+    ownerUid: authUser.uid,
+    ownerEmail: authUser.email || smdCleanString_(payload?.ownerEmail, 180),
+
+    category,
+    typeKey: "save_my_date",
+    selectedTemplateId: template.templateId,
+    template,
+
+    form: {
+    hostName,
+    eventReason,
+    eventName: eventReason,
+    date,
+    city,
+    country,
+    cityCountry,
+    fixedLabel: "Formal Invitation to follow."
+  },
+
+    commercial: {
+      pricingVersion: "smd-2026-06-v1",
+      product: "savemydate",
+      pricingModel: "one_time",
+      packageKey: "save_my_date_single_page",
+      currency,
+      finalAmount,
+      finalAmountMinor
+    },
+
+    payment: {
+      status: "draft",
+      provider: "stripe",
+      mode: "not_started",
+      checkoutSessionId: "",
+      amountDue: finalAmount,
+      amountDueMinor: finalAmountMinor,
+      amountPaid: 0,
+      amountPaidMinor: 0,
+      paymentRef: "",
+      paidAt: null,
+      confirmationEmail: {
+        state: "not_started"
+      }
+    },
+
+    access: {
+      paymentStatus: "draft",
+     
+      isDeleted: false
+    },
+
+    status: {
+      overall: "draft",
+      lifecycle: "created"
+    },
+
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+exports.createSaveMyDateOrder = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB"
+  },
+  async (req, res) => {
+    if (handleCors_(req, res)) return;
+
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        ok: false,
+        error: "Method Not Allowed"
+      });
+    }
+
+   
+    try {
+      const authUser = await requireAuthUserForSmd_(req);
+      const payload = req.body || {};
+
+      if (String(payload?.product || "").toLowerCase() !== "savemydate") {
+        return res.status(400).json({
+          ok: false,
+          error: "Invalid product."
+        });
+      }
+
+      const order = smdBuildOrderFromPayload_({
+        payload,
+        authUser
+      });
+
+      const summary = {
+        orderId: order.orderId,
+        product: order.product || "savemydate",
+        category: order.category || "",
+        selectedTemplateId: order.selectedTemplateId || "",
+        hostName: order?.form?.hostName || "",
+        eventReason: order?.form?.eventReason || order?.form?.eventName || "",
+        date: order?.form?.date || "",
+        cityCountry: order?.form?.cityCountry || "",
+        paymentStatus: order?.payment?.status || "draft",
+        publicPageUrl: "",
+        responsesTotal: 0,
+        createdAt: order.createdAt || Date.now(),
+        updatedAt: order.updatedAt || order.createdAt || Date.now()
+      };
+
+      const updates = {};
+      updates[`saveMyDateOrders/${order.orderId}`] = order;
+      updates[`saveMyDateOrdersByUid/${order.ownerUid}/${order.orderId}`] = summary;
+
+      await admin.database().ref().update(updates);
+
+      console.log("[SMD] order created:", {
+        orderId: order.orderId,
+        ownerUid: order.ownerUid,
+        ownerEmail: order.ownerEmail,
+        category: order.category,
+        selectedTemplateId: order.selectedTemplateId
+      });
+
+      return res.status(200).json({
+        ok: true,
+        orderId: order.orderId,
+        order
+      });
+    } catch (err) {
+      console.error("[SMD] createSaveMyDateOrder failed:", err);
+
+      return res.status(err.statusCode || 500).json({
+        ok: false,
+        error: err?.message || "Internal error."
+      });
+    }
+  }
+);
+
+
+/* ============================================================
+   SAVE MY DATE - STRIPE CHECKOUT SESSION
+   Creates Checkout session for an existing SMD order.
+   Does NOT mark order as paid. Webhook will do that later.
+   ============================================================ */
+
+const SMD_PUBLIC_ORIGINS_ = new Set([
+  // Save My Date PROD
+  "https://www.savemysidate.com",
+  "https://savemysidate.com",
+  "https://savemysidate-721a9.web.app",
+  "https://savemysidate-721a9.firebaseapp.com",
+
+  // Save My Date DEV
+  "https://savemysidate-dev.web.app",
+  "https://savemysidate-dev.firebaseapp.com"
+]);
+
+function smdGetPublicOrigin_(req) {
+  const origin = String(req.headers.origin || "").trim();
+
+  if (SMD_PUBLIC_ORIGINS_.has(origin)) {
+    return origin;
+  }
+
+   return SMD_PUBLIC_BASE_URL_;
+}
+
+async function smdLoadOwnedOrder_(orderId, uid) {
+  const cleanOrderId = smdCleanString_(orderId, 120);
+
+  if (!cleanOrderId || !cleanOrderId.startsWith("SMD-")) {
+    const err = new Error("Invalid Save My Date order ID.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const snap = await admin.database().ref(`saveMyDateOrders/${cleanOrderId}`).get();
+
+  if (!snap.exists()) {
+    const err = new Error("Save My Date order not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = snap.val() || {};
+
+  if (String(order.ownerUid || "") !== String(uid || "")) {
+    const err = new Error("You do not have access to this Save My Date order.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  return {
+    orderId: cleanOrderId,
+    order
+  };
+}
+
+function smdCheckoutLineItemFromOrder_(order) {
+  const amountMinor = Number(order?.commercial?.finalAmountMinor || 0);
+  const currency = smdCleanString_(order?.commercial?.currency || "EUR", 10).toLowerCase();
+
+  if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
+    const err = new Error("Invalid Save My Date order amount.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const hostName = smdCleanString_(order?.form?.hostName || "Save My Date", 100);
+  const eventReason = smdCleanString_(order?.form?.eventReason || order?.form?.eventName || "", 120);
+  const date = smdCleanString_(order?.form?.date || "", 30);
+  const cityCountry = smdCleanString_(order?.form?.cityCountry || "", 160);
+
+  return {
+    price_data: {
+      currency,
+      unit_amount: amountMinor,
+      product_data: {
+        name: "Save My Date",
+        description: [hostName, eventReason, date, cityCountry].filter(Boolean).join(" · ")
+      }
+    },
+    quantity: 1
+  };
+}
+
+exports.createSaveMyDateCheckoutSession = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB",
+    secrets: [STRIPE_SECRET_KEY]
+  },
+  async (req, res) => {
+    if (handleCors_(req, res)) return;
+
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        ok: false,
+        error: "Method Not Allowed"
+      });
+    }
+
+    
+    try {
+      const authUser = await requireAuthUserForSmd_(req);
+      const body = req.body || {};
+
+      const { orderId, order } = await smdLoadOwnedOrder_(
+        body.orderId,
+        authUser.uid
+      );
+
+      const paymentStatus = String(order?.payment?.status || "").toLowerCase();
+
+      if (paymentStatus === "paid") {
+        return res.status(409).json({
+          ok: false,
+          error: "This Save My Date order is already paid."
+        });
+      }
+
+      const stripeKey = STRIPE_SECRET_KEY.value();
+      computeStripeModeSafety_(stripeKey);
+
+      const stripe = stripeFactory(stripeKey);
+      const publicOrigin = smdGetPublicOrigin_(req);
+
+      const successUrl =
+        `${publicOrigin}/success.html?order=${encodeURIComponent(orderId)}` +
+        `&session_id={CHECKOUT_SESSION_ID}`;
+
+      const cancelUrl =
+        `${publicOrigin}/index.html?order=${encodeURIComponent(orderId)}&cancelled=1`;
+
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        client_reference_id: orderId,
+        customer_email: authUser.email || order.ownerEmail || undefined,
+        line_items: [smdCheckoutLineItemFromOrder_(order)],
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+        metadata: {
+          product: "savemydate",
+          orderKind: "save_my_date_order",
+          firebaseProjectId,
+          orderId,
+          ownerUid: authUser.uid,
+          ownerEmail: authUser.email || order.ownerEmail || "",
+          selectedTemplateId: order.selectedTemplateId || "",
+          category: order.category || "",
+          finalAmountMinor: String(order?.commercial?.finalAmountMinor || "")
+        },
+        payment_intent_data: {
+          metadata: {
+            product: "savemydate",
+            orderKind: "save_my_date_order",
+            firebaseProjectId,
+            orderId,
+            ownerUid: authUser.uid,
+            ownerEmail: authUser.email || order.ownerEmail || "",
+            selectedTemplateId: order.selectedTemplateId || "",
+            category: order.category || "",
+            finalAmountMinor: String(order?.commercial?.finalAmountMinor || "")
+          }
+        }
+      });
+
+      const now = Date.now();
+
+      const updates = {};
+      updates[`saveMyDateOrders/${orderId}/payment/status`] = "checkout_created";
+      updates[`saveMyDateOrders/${orderId}/payment/mode`] = "checkout";
+      updates[`saveMyDateOrders/${orderId}/payment/provider`] = "stripe";
+      updates[`saveMyDateOrders/${orderId}/payment/checkoutSessionId`] = session.id || "";
+      updates[`saveMyDateOrders/${orderId}/payment/checkoutSessionUrl`] = session.url || "";
+      updates[`saveMyDateOrders/${orderId}/payment/checkoutCreatedAt`] = now;
+      updates[`saveMyDateOrders/${orderId}/access/paymentStatus`] = "checkout_created";
+      updates[`saveMyDateOrders/${orderId}/status/overall`] = "checkout_created";
+      updates[`saveMyDateOrders/${orderId}/updatedAt`] = now;
+
+      updates[`saveMyDateOrdersByUid/${authUser.uid}/${orderId}/paymentStatus`] =
+        "checkout_created";
+      updates[`saveMyDateOrdersByUid/${authUser.uid}/${orderId}/checkoutSessionId`] =
+        session.id || "";
+      updates[`saveMyDateOrdersByUid/${authUser.uid}/${orderId}/updatedAt`] = now;
+
+      await admin.database().ref().update(updates);
+
+      console.log("[SMD] checkout session created:", {
+        orderId,
+        ownerUid: authUser.uid,
+        sessionId: session.id,
+        amountMinor: order?.commercial?.finalAmountMinor || null
+      });
+
+      return res.status(200).json({
+        ok: true,
+        orderId,
+        checkoutSessionId: session.id,
+        checkoutUrl: session.url,
+        url: session.url
+      });
+    } catch (err) {
+      console.error("[SMD] createSaveMyDateCheckoutSession failed:", err);
+
+      return res.status(err.statusCode || 500).json({
+        ok: false,
+        error: err?.message || "Internal error."
+      });
+    }
+  }
+);
+
+/* ============================================================
+   SAVE MY DATE - PUBLIC ORDER VIEW
+   This function lets a guest open the public Save My Date page using orderId + token.
+   Public read by orderId + token.
+   Does not expose owner/admin/private payment details.
+   ============================================================ */
+
+exports.getSaveMyDatePublicOrder = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB"
+  },
+  async (req, res) => {
+    if (handleCors_(req, res)) return;
+
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        ok: false,
+        error: "Method Not Allowed"
+      });
+    }
+
+    
+    try {
+      const body = req.body || {};
+
+      const orderId = smdCleanString_(body.orderId, 120);
+      const token = smdCleanString_(body.token, 120);
+
+      if (!orderId || !orderId.startsWith("SMD-") || !token) {
+        return res.status(400).json({
+          ok: false,
+          error: "Invalid Save My Date link."
+        });
+      }
+
+      const snap = await admin.database().ref(`saveMyDateOrders/${orderId}`).get();
+
+      if (!snap.exists()) {
+        return res.status(404).json({
+          ok: false,
+          error: "Save My Date page not found."
+        });
+      }
+
+      const order = snap.val() || {};
+      const publicPage = order.publicPage || {};
+      const paymentStatus = String(order?.payment?.status || "").toLowerCase();
+
+      if (
+        publicPage.enabled !== true ||
+        String(publicPage.token || "") !== token ||
+        paymentStatus !== "paid"
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error: "This Save My Date page is not available."
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        orderId,
+        publicPage: {
+          enabled: true,
+          url: publicPage.url || ""
+        },
+        template: {
+          templateId: order?.template?.templateId || order?.selectedTemplateId || "",
+          label: order?.template?.label || "",
+          thumbnailPath: order?.template?.thumbnailPath || "",
+          backgroundPath: order?.template?.backgroundPath || order?.template?.thumbnailPath || "",
+          brandOverlayPath: order?.template?.brandOverlayPath || "",
+          brandOverlayOpacity: order?.template?.brandOverlayOpacity || "0.65",
+          htmlPath: order?.template?.htmlPath || "/templates/shared/smd-default.html"
+        },
+        form: {
+          hostName: order?.form?.hostName || "",
+          eventReason: order?.form?.eventReason || order?.form?.eventName || "",
+          eventName: order?.form?.eventName || order?.form?.eventReason || "",
+          date: order?.form?.date || "",
+          city: order?.form?.city || "",
+          country: order?.form?.country || "",
+          cityCountry: order?.form?.cityCountry || "",
+          fixedLabel: order?.form?.fixedLabel || "Formal Invitation to follow."
+        },
+        responses: {
+          enabled: order?.responses?.enabled === true
+        }
+      });
+    } catch (err) {
+      console.error("[SMD] getSaveMyDatePublicOrder failed:", err);
+
+      return res.status(err.statusCode || 500).json({
+        ok: false,
+        error: err?.message || "Internal error."
+      });
+    }
+  }
+);
+
+/* ============================================================
+   SAVE MY DATE - PUBLIC RESPONSE SUBMIT
+   Public Yes/No/Maybe response by orderId + token.
+   Requires Terms & Privacy acceptance.
+   ============================================================ */
+
+exports.submitSaveMyDateResponse = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB"
+  },
+  async (req, res) => {
+    if (handleCors_(req, res)) return;
+
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        ok: false,
+        error: "Method Not Allowed"
+      });
+    }
+
+    
+    try {
+      const body = req.body || {};
+
+      const orderId = smdCleanString_(body.orderId, 120);
+      const token = smdCleanString_(body.token, 120);
+
+      const name = smdCleanString_(body.name, 120);
+      const email = smdCleanString_(body.email, 180);
+      const answer = smdNormalizeAvailabilityAnswer_(body.answer);
+      const note = smdCleanString_(body.note, 500);
+
+      const termsAccepted = body.termsAccepted === true;
+
+      if (!termsAccepted) {
+        return res.status(400).json({
+          ok: false,
+          error: "Please accept the Terms & Conditions and Privacy Notice before submitting."
+        });
+      }
+
+      if (!orderId || !orderId.startsWith("SMD-") || !token) {
+        return res.status(400).json({
+          ok: false,
+          error: "Invalid Save My Date link."
+        });
+      }
+
+      if (!name) {
+        return res.status(400).json({
+          ok: false,
+          error: "Please enter your name."
+        });
+      }
+
+      if (!answer) {
+        return res.status(400).json({
+          ok: false,
+          error: "Please select Yes, No, or Maybe."
+        });
+      }
+
+      const orderRef = admin.database().ref(`saveMyDateOrders/${orderId}`);
+      const snap = await orderRef.get();
+
+      if (!snap.exists()) {
+        return res.status(404).json({
+          ok: false,
+          error: "Save My Date page not found."
+        });
+      }
+
+      const order = snap.val() || {};
+      const publicPage = order.publicPage || {};
+      const paymentStatus = String(order?.payment?.status || "").toLowerCase();
+
+      if (
+        publicPage.enabled !== true ||
+        String(publicPage.token || "") !== token ||
+        paymentStatus !== "paid"
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error: "This Save My Date page is not available."
+        });
+      }
+
+      if (order?.responses?.enabled !== true) {
+        return res.status(403).json({
+          ok: false,
+          error: "Responses are not enabled for this Save My Date page."
+        });
+      }
+
+      const now = Date.now();
+
+      const responseRef = admin
+        .database()
+        .ref(`saveMyDateResponses/${orderId}`)
+        .push();
+
+      const responseId = responseRef.key;
+
+      const responseRecord = {
+        responseId,
+        orderId,
+        name,
+        email,
+        answer,
+        note,
+        termsAccepted: true,
+        termsAcceptedAt: now,
+        termsVersion: "2026-06-30",
+        privacyVersion: "2026-06-30",
+        createdAt: now,
+        source: "savemydate_public_response",
+        userAgent: smdCleanString_(req.headers["user-agent"] || "", 500)
+      };
+
+      const currentSummary =
+        order?.responses?.summary && typeof order.responses.summary === "object"
+          ? order.responses.summary
+          : smdDefaultResponseSummary_();
+
+      const nextSummary = {
+        yes: Number(currentSummary.yes || 0),
+        no: Number(currentSummary.no || 0),
+        maybe: Number(currentSummary.maybe || 0),
+        total: Number(currentSummary.total || 0)
+      };
+
+      nextSummary[answer] += 1;
+      nextSummary.total += 1;
+
+      const ownerUid = String(order.ownerUid || "").trim();
+
+      const updates = {};
+
+      updates[`saveMyDateResponses/${orderId}/${responseId}`] = responseRecord;
+      updates[`saveMyDateOrders/${orderId}/responses/summary`] = nextSummary;
+      updates[`saveMyDateOrders/${orderId}/responses/lastResponseAt`] = now;
+      updates[`saveMyDateOrders/${orderId}/updatedAt`] = now;
+
+      if (ownerUid) {
+        updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/responsesTotal`] =
+          nextSummary.total;
+        updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/lastResponseAt`] =
+          now;
+        updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/updatedAt`] = now;
+      }
+
+      await admin.database().ref().update(updates);
+
+      console.log("[SMD] public response submitted:", {
+        orderId,
+        responseId,
+        answer,
+        ownerUid
+      });
+
+      return res.status(200).json({
+        ok: true,
+        orderId,
+        responseId,
+        summary: nextSummary
+      });
+    } catch (err) {
+      console.error("[SMD] submitSaveMyDateResponse failed:", err);
+
+      return res.status(err.statusCode || 500).json({
+        ok: false,
+        error: err?.message || "Internal error."
+      });
+    }
+  }
+);
+
+
+/* ============================================================
+   SAVE MY DATE - HOST ORDER SUMMARY
+   Authenticated host-only read.
+   Also repairs missing publicPage/responses for paid orders.
+   ============================================================ */
+
+exports.getSaveMyDateHostSummary = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB"
+  },
+  async (req, res) => {
+  if (handleCors_(req, res)) return;
+    if (req.method !== "POST") {
+      return res.status(405).json({
+        ok: false,
+        error: "Method Not Allowed"
+      });
+    }
+
+    
+    try {
+      const authUser = await requireAuthUserForSmd_(req);
+      const body = req.body || {};
+      const orderId = smdCleanString_(body.orderId, 120);
+
+      if (!orderId || !orderId.startsWith("SMD-")) {
+        return res.status(400).json({
+          ok: false,
+          error: "Invalid Save My Date order ID."
+        });
+      }
+
+      const orderSnap = await admin
+        .database()
+        .ref(`saveMyDateOrders/${orderId}`)
+        .get();
+
+      if (!orderSnap.exists()) {
+        return res.status(404).json({
+          ok: false,
+          error: "Save My Date order not found."
+        });
+      }
+
+      const order = orderSnap.val() || {};
+
+      if (String(order.ownerUid || "") !== String(authUser.uid || "")) {
+        return res.status(403).json({
+          ok: false,
+          error: "You do not have access to this Save My Date order."
+        });
+      }
+
+      const paymentStatus = String(order?.payment?.status || "")
+        .trim()
+        .toLowerCase();
+
+      if (paymentStatus === "paid") {
+        await ensureSaveMyDatePublicPageForPaidOrder_(orderId);
+      }
+
+      const refreshedOrderSnap = await admin
+        .database()
+        .ref(`saveMyDateOrders/${orderId}`)
+        .get();
+
+      const refreshedOrder = refreshedOrderSnap.exists()
+        ? refreshedOrderSnap.val() || {}
+        : order;
+
+      const responsesSnap = await admin
+        .database()
+        .ref(`saveMyDateResponses/${orderId}`)
+        .orderByChild("createdAt")
+        .limitToLast(50)
+        .get();
+
+      const responses = [];
+
+      if (responsesSnap.exists()) {
+        responsesSnap.forEach((child) => {
+          const r = child.val() || {};
+          responses.push({
+            responseId: r.responseId || child.key,
+            name: r.name || "",
+            email: r.email || "",
+            answer: r.answer || "",
+            note: r.note || "",
+            createdAt: r.createdAt || 0
+          });
+        });
+      }
+
+      return res.status(200).json({
+        ok: true,
+        orderId,
+        publicPage: {
+          enabled: refreshedOrder?.publicPage?.enabled === true,
+          url: refreshedOrder?.publicPage?.url || ""
+        },
+        payment: {
+          status: refreshedOrder?.payment?.status || "",
+          paidAt: refreshedOrder?.payment?.paidAt || 0
+        },
+        form: refreshedOrder.form || {},
+        template: refreshedOrder.template || {},
+        responses: {
+          enabled: refreshedOrder?.responses?.enabled === true,
+          summary: refreshedOrder?.responses?.summary || smdDefaultResponseSummary_(),
+          latest: responses.reverse()
+        }
+      });
+    } catch (err) {
+      console.error("[SMD] getSaveMyDateHostSummary failed:", err);
+
+      return res.status(err.statusCode || 500).json({
+        ok: false,
+        error: err?.message || "Internal error."
+      });
+    }
+  }
+);
+
+
+
+
+
+
 
 async function loadTicket(ticketId) {
   const snap = await admin.database().ref(`tickets/${ticketId}`).get();
@@ -2113,18 +3483,38 @@ async function ensureTicketVisible(ticketId, payload) {
 
 // ----- CORS allowlist per project -----
 const ALLOW_BY_PROJECT = {
-  "myspecialinvitation-1c8dd": new Set([
+   "myspecialinvitation-1c8dd": new Set([
     "https://www.myspecialinvitation.com",
+    "https://myspecialinvitation.com",
     "https://myspecialinvitation-1c8dd.web.app",
     "https://myspecialinvitation-1c8dd.firebaseapp.com",
+
+    "https://www.msiqrcode.com",
+    "https://msiqrcode.com",
+    "https://msiqrcode-v1.web.app",
+    "https://msiqrcode-v1.firebaseapp.com",
+
+    "https://www.savemysidate.com",
+    "https://savemysidate.com",
+    "https://savemysidate-721a9.web.app",
+    "https://savemysidate-721a9.firebaseapp.com"
   ]),
-  "myspecialinvitation-dev": new Set([
+      "myspecialinvitation-dev": new Set([
+    "http://localhost:5000",
+    "http://127.0.0.1:5000",
     "http://localhost:5001",
     "http://127.0.0.1:5001",
     "http://localhost:5002",
     "http://127.0.0.1:5002",
+
     "https://myspecialinvitation-dev.web.app",
     "https://myspecialinvitation-dev.firebaseapp.com",
+
+    "https://msiqrcode-dev.web.app",
+    "https://msiqrcode-dev.firebaseapp.com",
+
+    "https://savemysidate-dev.web.app",
+    "https://savemysidate-dev.firebaseapp.com"
   ]),
 };
 
@@ -2136,30 +3526,6 @@ const ALLOW_BY_PROJECT = {
 
 
 
-/**
- * Build RFC822 raw email (base64url)
- */
-function makeRawEmail({ from, to, subject, html, replyTo }) {
-  const lines = [];
-
-  lines.push(`From: ${from}`);
-  lines.push(`To: ${to}`);
-  lines.push(`Subject: ${subject}`);
-  lines.push("MIME-Version: 1.0");
-  lines.push('Content-Type: text/html; charset="UTF-8"');
-  if (replyTo) {
-    lines.push(`Reply-To: ${replyTo}`);
-  }
-  lines.push(""); // empty line before body
-  lines.push(html || "");
-
-  const msg = lines.join("\r\n");
-  return Buffer.from(msg)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
 
 
 /**
@@ -2305,6 +3671,9 @@ exports.testSupportEmailV2 = onRequestV2(
 
 
 // Store one public agent promo request in RTDB and notify MSI support by email.
+// Includes preferred payout affiliate and current reference payout currency (EUR).
+// Store one public agent promo request in RTDB and notify MSI support by email.
+// Includes preferred payout affiliate and current reference payout currency (EUR).
 exports.submitAgentPromoRequest = functionsV1
   .region("europe-west1")
   .https.onRequest(async (req, res) => {
@@ -2325,10 +3694,12 @@ exports.submitAgentPromoRequest = functionsV1
       const country = String(req.body?.country || "").trim();
       const companyName = String(req.body?.companyName || "").trim();
       const audience = String(req.body?.audience || "").trim();
+      const payoutAffiliate = String(req.body?.payoutAffiliate || "").trim();
+      const payoutCurrency = String(req.body?.payoutCurrency || "EUR").trim().toUpperCase() || "EUR";
       const note = String(req.body?.note || "").trim();
       const acceptedTerms = Boolean(req.body?.acceptedTerms);
 
-      if (!fullName || !email || !phone || !country || !audience || !note || !acceptedTerms) {
+      if (!fullName || !email || !phone || !country || !audience || !payoutAffiliate || !note || !acceptedTerms) {
         return res.status(400).json({ error: "Missing required fields." });
       }
 
@@ -2342,6 +3713,8 @@ exports.submitAgentPromoRequest = functionsV1
         country,
         companyName,
         audience,
+        payoutAffiliate,
+        payoutCurrency,
         note,
         acceptedTerms: true,
         status: "submitted",
@@ -2364,6 +3737,8 @@ exports.submitAgentPromoRequest = functionsV1
           <p><strong>Country:</strong> ${country}</p>
           <p><strong>Company / Organization:</strong> ${companyName || "-"}</p>
           <p><strong>Promotion Focus:</strong> ${audience}</p>
+          <p><strong>Preferred Payout Affiliate:</strong> ${payoutAffiliate}</p>
+          <p><strong>Reference Payout Currency:</strong> ${payoutCurrency}</p>
           <p><strong>Note:</strong><br>${note.replace(/\n/g, "<br>")}</p>
           <p><strong>Accepted Terms:</strong> Yes</p>
           <p><strong>Requested At:</strong> ${new Date(row.requestedAt).toISOString()}</p>
@@ -2378,6 +3753,8 @@ exports.submitAgentPromoRequest = functionsV1
           `Country: ${country}`,
           `Company / Organization: ${companyName || "-"}`,
           `Promotion Focus: ${audience}`,
+          `Preferred Payout Affiliate: ${payoutAffiliate}`,
+          `Reference Payout Currency: ${payoutCurrency}`,
           `Note: ${note}`,
           "Accepted Terms: Yes",
           `Requested At: ${new Date(row.requestedAt).toISOString()}`
@@ -2419,6 +3796,273 @@ exports.submitAgentPromoRequest = functionsV1
       });
     }
   });
+
+
+// Load one agent promo request for admin review.
+// This avoids direct client RTDB reads and keeps admin access enforced in backend.
+exports.getAgentPromoRequest = onCall(
+  { region: "europe-west1" },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "You must be signed in.");
+    }
+
+    const claims = request.auth.token || {};
+    if (!claims.admin) {
+      throw new HttpsError("permission-denied", "Admin access required.");
+    }
+
+    const data = request.data || {};
+    const requestId = String(data.requestId || "").trim();
+
+    if (!requestId) {
+      throw new HttpsError("invalid-argument", "requestId is required.");
+    }
+
+    const db = admin.database();
+    const snap = await db.ref(`agentPromoRequests/${requestId}`).get();
+
+    if (!snap.exists()) {
+      throw new HttpsError("not-found", "Agent promo request not found.");
+    }
+
+    return {
+      ok: true,
+      requestId,
+      request: snap.val() || {}
+    };
+  }
+);
+
+
+
+// Review one agent promo request and apply a manual admin decision.
+// Approve => creates/updates agentAccounts, promoCodes, agentPayoutProfiles, then marks request approved.
+// Reject  => marks request rejected with review metadata only.
+// Reviewing => marks request reviewing with review metadata only.
+// accessScopes is NOT written directly; the existing agentAccounts trigger derives AGENT-PORTAL automatically.
+exports.reviewAgentPromoRequest = onCall(
+  { region: "europe-west1" },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "You must be signed in.");
+    }
+
+    const claims = request.auth.token || {};
+    if (!claims.admin) {
+      throw new HttpsError("permission-denied", "Admin access required.");
+    }
+
+    const data = request.data || {};
+    const action = String(data.action || "").trim().toLowerCase();
+    const requestId = String(data.requestId || "").trim();
+
+    if (!requestId) {
+      throw new HttpsError("invalid-argument", "requestId is required.");
+    }
+
+    if (!["approve", "reject", "reviewing"].includes(action)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "action must be approve, reject, or reviewing."
+      );
+    }
+
+    const db = admin.database();
+    const reqRef = db.ref(`agentPromoRequests/${requestId}`);
+    const reqSnap = await reqRef.get();
+
+    if (!reqSnap.exists()) {
+      throw new HttpsError("not-found", "Agent promo request not found.");
+    }
+
+    const reqRow = reqSnap.val() || {};
+    const now = Date.now();
+    const reviewerUid = String(request.auth.uid || "").trim();
+
+    // Reject / Reviewing are simple request-row updates.
+    if (action === "reject") {
+      await reqRef.update({
+        status: "rejected",
+        reviewedAt: now,
+        reviewedByUid: reviewerUid,
+        reviewNote: String(data.reviewNote || "").trim() || "Rejected by MSI admin."
+      });
+
+      return {
+        ok: true,
+        action,
+        requestId,
+        status: "rejected"
+      };
+    }
+
+    if (action === "reviewing") {
+      await reqRef.update({
+        status: "reviewing",
+        reviewStartedAt: now,
+        reviewStartedByUid: reviewerUid,
+        reviewNote: String(data.reviewNote || "").trim() || "Marked for review."
+      });
+
+      return {
+        ok: true,
+        action,
+        requestId,
+        status: "reviewing"
+      };
+    }
+
+    // Approve path
+    const uid = String(data.uid || "").trim();
+    const agentId = String(data.agentId || "").trim();
+    const promoCode = normalizePromoCode_(data.promoCode || "");
+    const discountPercent = Number(data.discountPercent || 0);
+    const commissionPercent = Number(data.commissionPercent || 0);
+    const maxUses = Number(data.maxUses || 100);
+    const validFrom = Number(data.validFrom || 0);
+    const validTo = Number(data.validTo || 0);
+    const payoutAffiliate = String(
+      data.payoutAffiliate || reqRow.payoutAffiliate || ""
+    ).trim();
+    const payoutCurrency = String(
+      data.payoutCurrency || reqRow.payoutCurrency || "EUR"
+    ).trim().toUpperCase() || "EUR";
+    const reviewNote = String(data.reviewNote || "").trim() || "Approved by MSI admin.";
+
+    if (!uid) {
+      throw new HttpsError("invalid-argument", "uid is required for approval.");
+    }
+    if (!agentId) {
+      throw new HttpsError("invalid-argument", "agentId is required for approval.");
+    }
+    if (!promoCode) {
+      throw new HttpsError("invalid-argument", "promoCode is required for approval.");
+    }
+    if (!(discountPercent > 0)) {
+      throw new HttpsError("invalid-argument", "discountPercent must be > 0.");
+    }
+    if (!(commissionPercent > 0)) {
+      throw new HttpsError("invalid-argument", "commissionPercent must be > 0.");
+    }
+    if (!validFrom || !validTo || validTo <= validFrom) {
+      throw new HttpsError("invalid-argument", "validFrom/validTo are required and must be a valid range.");
+    }
+    if (!payoutAffiliate) {
+      throw new HttpsError("invalid-argument", "payoutAffiliate is required for approval.");
+    }
+
+    // Ensure agentId is unique across agentAccounts, except for this UID.
+    const agentAccountsSnap = await db.ref("agentAccounts").get();
+    const allAccounts = agentAccountsSnap.exists() ? (agentAccountsSnap.val() || {}) : {};
+
+    for (const [otherUid, row] of Object.entries(allAccounts)) {
+      if (String(otherUid) === uid) continue;
+      if (String(row?.agentId || "").trim() === agentId) {
+        throw new HttpsError(
+          "already-exists",
+          `agentId ${agentId} is already assigned to another UID.`
+        );
+      }
+    }
+
+    // Ensure promoCode is not already owned by another different UID/agentId.
+    const promoRef = db.ref(`promoCodes/${promoCode}`);
+    const promoSnap = await promoRef.get();
+    if (promoSnap.exists()) {
+      const existingPromo = promoSnap.val() || {};
+      const existingAgentUid = String(existingPromo.agentUid || "").trim();
+      const existingAgentId = String(existingPromo.agentId || "").trim();
+
+      if (
+        (existingAgentUid && existingAgentUid !== uid) ||
+        (existingAgentId && existingAgentId !== agentId)
+      ) {
+        throw new HttpsError(
+          "already-exists",
+          `promoCode ${promoCode} is already linked to another agent.`
+        );
+      }
+    }
+
+    const agentAccountRef = db.ref(`agentAccounts/${uid}`);
+    const existingAccountSnap = await agentAccountRef.get();
+    const existingAccount = existingAccountSnap.exists() ? (existingAccountSnap.val() || {}) : {};
+    const existingAssignedCodes = existingAccount.assignedCodes || {};
+
+    const nextAccount = {
+      ...existingAccount,
+      agentId,
+      role: "agent",
+      status: "active",
+      validFrom,
+      validTo,
+      assignedCodes: {
+        ...existingAssignedCodes,
+        [promoCode]: true
+      }
+    };
+
+    const nextPromo = {
+      ...(promoSnap.exists() ? (promoSnap.val() || {}) : {}),
+      code: promoCode,
+      type: "agent",
+      status: "active",
+      agentUid: uid,
+      agentId,
+      discountPercent,
+      commissionPercent,
+      maxUses,
+      usedCount: Number((promoSnap.exists() ? promoSnap.val()?.usedCount : 0) || 0),
+      validFrom,
+      validTo
+    };
+
+    const payoutProfileRef = db.ref(`agentPayoutProfiles/${uid}`);
+    const payoutProfileSnap = await payoutProfileRef.get();
+    const existingPayout = payoutProfileSnap.exists() ? (payoutProfileSnap.val() || {}) : {};
+
+    const nextPayout = {
+      ...existingPayout,
+      agentId,
+      preferredAffiliate: payoutAffiliate,
+      currency: payoutCurrency,
+      status: existingPayout.status || "pending_details",
+      createdAt: existingPayout.createdAt || now,
+      updatedAt: now,
+      sourceRequestId: requestId
+    };
+
+    await Promise.all([
+      agentAccountRef.set(nextAccount),
+      promoRef.set(nextPromo),
+      payoutProfileRef.set(nextPayout)
+    ]);
+
+    await reqRef.update({
+      status: "approved",
+      reviewedAt: now,
+      reviewedByUid: reviewerUid,
+      reviewNote,
+      agentUid: uid,
+      agentId,
+      promoCode,
+      payoutProfileRef: `agentPayoutProfiles/${uid}`
+    });
+
+    return {
+      ok: true,
+      action: "approve",
+      requestId,
+      status: "approved",
+      agentUid: uid,
+      agentId,
+      promoCode,
+      payoutProfileRef: `agentPayoutProfiles/${uid}`
+    };
+  }
+);
+
 
 
 
@@ -2639,7 +4283,7 @@ async function createOrUpdateTicketRecordFromPayload(ticketId, payload, options 
   }
 
   //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
- //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+  //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
   const invitationToken = ensureInvitationToken(existingAccess, payload);
 
@@ -2676,36 +4320,36 @@ async function createOrUpdateTicketRecordFromPayload(ticketId, payload, options 
     existing.templateId ||
     null;
 
-      // ---- Resolve promo/commercial attribution ----
+  // ---- Resolve promo/commercial attribution ----
   const rawPromoCode =
     payload?.promo ||
     payload?.promoCode ||
     existing?.commercial?.promoCode ||
     "";
 
-const resolvedAgentPromo = await resolveAgentPromo_(rawPromoCode);
+  const resolvedAgentPromo = await resolveAgentPromo_(rawPromoCode);
 
-console.log("[promo] resolve result:", {
-  rawPromoCode,
-  normalizedPromoCode: normalizePromoCode_(rawPromoCode),
-  resolved: !!resolvedAgentPromo,
-  resolvedAgentUid: resolvedAgentPromo?.agentUid || null,
-  resolvedAgentId: resolvedAgentPromo?.agentId || null,
-  resolvedDiscountPercent: resolvedAgentPromo?.discountPercent || 0,
-});
+  console.log("[promo] resolve result:", {
+    rawPromoCode,
+    normalizedPromoCode: normalizePromoCode_(rawPromoCode),
+    resolved: !!resolvedAgentPromo,
+    resolvedAgentUid: resolvedAgentPromo?.agentUid || null,
+    resolvedAgentId: resolvedAgentPromo?.agentId || null,
+    resolvedDiscountPercent: resolvedAgentPromo?.discountPercent || 0,
+  });
 
 
 
-const computedCommercial = computeTicketCommercialSnapshot_(
-  payload,
-  resolvedAgentPromo
-);
+  const computedCommercial = computeTicketCommercialSnapshot_(
+    payload,
+    resolvedAgentPromo
+  );
 
-const nextCommercial = mergeCommercialSnapshot_(
-  existing?.commercial || null,
-  computedCommercial,
-  existingAccess
-);
+  const nextCommercial = mergeCommercialSnapshot_(
+    existing?.commercial || null,
+    computedCommercial,
+    existingAccess
+  );
 
 
   console.log("[promo] rawPromoCode:", rawPromoCode);
@@ -2740,30 +4384,30 @@ const nextCommercial = mergeCommercialSnapshot_(
 
   //This prevents creating a ticket where: commercial.pdfQrQuantity = 5 form.guestList = []
 
-   const validGuestCount = guestList
-  .map(x => String(x || "").trim())
-  .filter(Boolean)
-  .length;
+  const validGuestCount = guestList
+    .map(x => String(x || "").trim())
+    .filter(Boolean)
+    .length;
 
-    const requestedPdfQrQuantity = Number(nextCommercial?.pdfQrQuantity || 0);
+  const requestedPdfQrQuantity = Number(nextCommercial?.pdfQrQuantity || 0);
 
-    // If pricing is still editable, prevent a paid PDF/QR quantity without matching names.
-    // Current PDF pipeline generates from all guest names, so quantity must match.
-    if (!isCommercialLockedByPayment_(existingAccess) && requestedPdfQrQuantity > 0) {
-      if (validGuestCount <= 0) {
-        throw new Error(
-          "PDF/QR tickets require guest names. Please add guest names before selecting the PDF/QR package."
-        );
-      }
-
-      if (requestedPdfQrQuantity !== validGuestCount) {
-        throw new Error(
-          `PDF/QR quantity must match valid guest names. ` +
-          `Guest names: ${validGuestCount}, PDF/QR quantity: ${requestedPdfQrQuantity}.`
-        );
-      }
+  // If pricing is still editable, prevent a paid PDF/QR quantity without matching names.
+  // Current PDF pipeline generates from all guest names, so quantity must match.
+  if (!isCommercialLockedByPayment_(existingAccess) && requestedPdfQrQuantity > 0) {
+    if (validGuestCount <= 0) {
+      throw new Error(
+        "PDF/QR tickets require guest names. Please add guest names before selecting the PDF/QR package."
+      );
     }
-    //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+    if (requestedPdfQrQuantity !== validGuestCount) {
+      throw new Error(
+        `PDF/QR quantity must match valid guest names. ` +
+        `Guest names: ${validGuestCount}, PDF/QR quantity: ${requestedPdfQrQuantity}.`
+      );
+    }
+  }
+  //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 
   // Ensure events[] is present for expiry calculation
@@ -2895,11 +4539,11 @@ const nextCommercial = mergeCommercialSnapshot_(
     plan: existingAccess.plan || "free",
     //paymentStatus: existingAccess.paymentStatus || "pending",
     paymentStatus:
-    existingAccess.paymentStatus ||
-    payload?.access?.paymentStatus ||
-    payload?.paymentStatus ||
-    "pending",
-      maxGuests:
+      existingAccess.paymentStatus ||
+      payload?.access?.paymentStatus ||
+      payload?.paymentStatus ||
+      "pending",
+    maxGuests:
       typeof existingAccess.maxGuests === "number"
         ? existingAccess.maxGuests
         : 100,
@@ -2954,7 +4598,7 @@ const nextCommercial = mergeCommercialSnapshot_(
     isDeleted,
   });
 
-console.log("[promo] ticketData.commercial before write:", ticketData.commercial);
+  console.log("[promo] ticketData.commercial before write:", ticketData.commercial);
 
   // ---- Write RTDB ticket ----
   await ticketRef.set(ticketData);
@@ -2962,29 +4606,29 @@ console.log("[promo] ticketData.commercial before write:", ticketData.commercial
 
 
   if (ownerUid) {
-  try {
-    console.log("[hostScope] rebuilding after ticket write:", {
-      ticketId,
-      ownerUid,
-      paymentStatus: ticketData?.access?.paymentStatus,
-      isDeleted: ticketData?.access?.isDeleted,
-      expiresAt: ticketData?.access?.expiresAt,
-    });
+    try {
+      console.log("[hostScope] rebuilding after ticket write:", {
+        ticketId,
+        ownerUid,
+        paymentStatus: ticketData?.access?.paymentStatus,
+        isDeleted: ticketData?.access?.isDeleted,
+        expiresAt: ticketData?.access?.expiresAt,
+      });
 
-    await rebuildAndApplyHostScopesForOwnerUid_(ownerUid);
+      await rebuildAndApplyHostScopesForOwnerUid_(ownerUid);
 
-    console.log("[hostScope] rebuild completed after ticket write:", {
-      ticketId,
-      ownerUid,
-    });
-  } catch (err) {
-    console.error("[hostScope] rebuild failed after ticket write:", {
-      ticketId,
-      ownerUid,
-      err: err?.message || String(err),
-    });
+      console.log("[hostScope] rebuild completed after ticket write:", {
+        ticketId,
+        ownerUid,
+      });
+    } catch (err) {
+      console.error("[hostScope] rebuild failed after ticket write:", {
+        ticketId,
+        ownerUid,
+        err: err?.message || String(err),
+      });
+    }
   }
-}
   console.log("[ticket/write] wrote ticket:", ticketId);
   console.log("[createOrUpdateTicketRecordFromPayload] written:", ticketId);
 
@@ -3087,23 +4731,23 @@ async function resolveAgentPromo_(rawCode) {
 
   let snap = await rtdb.ref(`promoCodes/${code}`).get();
 
-    if (!snap.exists()) {
-      const allSnap = await rtdb.ref("promoCodes").get();
-      const all = allSnap.exists() ? (allSnap.val() || {}) : {};
+  if (!snap.exists()) {
+    const allSnap = await rtdb.ref("promoCodes").get();
+    const all = allSnap.exists() ? (allSnap.val() || {}) : {};
 
-      const matchedKey = Object.keys(all).find(
-        (k) => normalizePromoCode_(k) === code
-      );
+    const matchedKey = Object.keys(all).find(
+      (k) => normalizePromoCode_(k) === code
+    );
 
-      if (!matchedKey) {
-        console.warn("[promo] code not found:", { rawCode, normalized: code });
-        return null;
-      }
-
-      snap = await rtdb.ref(`promoCodes/${matchedKey}`).get();
+    if (!matchedKey) {
+      console.warn("[promo] code not found:", { rawCode, normalized: code });
+      return null;
     }
 
-    const row = snap.val() || {};
+    snap = await rtdb.ref(`promoCodes/${matchedKey}`).get();
+  }
+
+  const row = snap.val() || {};
 
 
   const now = nowMs_();
@@ -3167,6 +4811,48 @@ const MSI_PRICING_CATALOG_FALLBACK = {
     pricingStatus: "separate_add_on",
   },
 };
+
+
+//:::::::MSI QR pricing catalog::::
+
+const MSI_QR_PRICING_CATALOG = {
+  version: "msiqr-2026-05-v1",
+  currency: "EUR",
+  plans: {
+    msiqr_starter: {
+      label: "MSI QR Starter",
+      amount: 29,
+      scanAllowance: 200,
+      hostSeatIncluded: true,
+      includedDelegateSeats: 0,
+      advancedReporting: false
+    },
+    msiqr_standard: {
+      label: "MSI QR Standard",
+      amount: 59,
+      scanAllowance: 500,
+      hostSeatIncluded: true,
+      includedDelegateSeats: 1,
+      advancedReporting: false
+    },
+    msiqr_pro: {
+      label: "MSI QR Pro",
+      amount: 119,
+      scanAllowance: 1500,
+      hostSeatIncluded: true,
+      includedDelegateSeats: 3,
+      advancedReporting: true
+    }
+  },
+  addons: {
+    extraDelegateSeatAmount: 12,
+    extra250ScansAmount: 12,
+    extra1000ScansAmount: 35,
+    advancedReportingAmount: 19
+  }
+};
+
+
 
 function normalizePricingPlanKey_(raw) {
   const s = String(raw || "").trim().toLowerCase();
@@ -3550,7 +5236,7 @@ async function upsertAgentSaleFromTicket_(ticketId) {
   const existed = saleSnap.exists();
 
 
-    const resolvedInvitationType = String(
+  const resolvedInvitationType = String(
     ticket.invitationType ||
     ticket.form?.invitationType ||
     ticket.form?.typeKey ||
@@ -3643,6 +5329,127 @@ function getPublicOrigin_() {
 
   return "https://www.myspecialinvitation.com";
 }
+
+const TEMPLATE_TEXT_ALLOWED_LANGS_ = new Set([
+  "en", "it", "fr", "es", "de", "ja", "ru", "sw", "zh", "ar", "he"
+]);
+
+let __templateTextCache_ = {
+  loadedAt: 0,
+  data: null,
+};
+
+function normalizeTemplateTextLang_(value) {
+  const lang = String(value || "en")
+    .split("-")[0]
+    .toLowerCase()
+    .trim();
+
+  return TEMPLATE_TEXT_ALLOWED_LANGS_.has(lang) ? lang : "en";
+}
+
+async function loadTemplateTextAll_() {
+  const now = Date.now();
+
+  // Small cache to avoid fetching the JSON repeatedly during quick tests.
+  if (__templateTextCache_.data && now - __templateTextCache_.loadedAt < 60_000) {
+    return __templateTextCache_.data;
+  }
+
+  const url = `${getPublicOrigin_()}/databases/TemplateText-All.json`;
+
+  try {
+    const resp = await fetch(url, { method: "GET" });
+
+    if (!resp.ok) {
+      console.warn("[TemplateText] not loaded:", {
+        url,
+        status: resp.status,
+      });
+
+      return { templates: {}, sets: {} };
+    }
+
+    const data = await resp.json();
+
+    __templateTextCache_ = {
+      loadedAt: now,
+      data,
+    };
+
+    return data;
+  } catch (err) {
+    console.warn("[TemplateText] load failed:", err?.message || String(err));
+    return { templates: {}, sets: {} };
+  }
+}
+
+function toTemplateTextPlaceholderName_(key) {
+  const clean = String(key || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .split(" ")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+
+  return clean ? `tpl${clean}Text` : "";
+}
+
+function pickLocalizedTemplateText_(templateTextMap, templateId, lang) {
+  const cleanTemplateId = String(templateId || "")
+    .trim()
+    .replace(/\.html$/i, "");
+
+  const normalizedLang = normalizeTemplateTextLang_(lang);
+
+  const setKey =
+    templateTextMap?.templates?.[cleanTemplateId] ||
+    templateTextMap?.templates?.[`${cleanTemplateId}.html`] ||
+    "";
+
+  const set = setKey
+    ? templateTextMap?.sets?.[setKey]
+    : null;
+
+  console.log("[TemplateText] lookup:", {
+    cleanTemplateId,
+    normalizedLang,
+    setKey,
+    templateKeys: Object.keys(templateTextMap?.templates || {}).slice(0, 20),
+    setKeys: Object.keys(templateTextMap?.sets || {}).slice(0, 20),
+  });
+
+  if (!set || typeof set !== "object") {
+    return {};
+  }
+
+  const out = {};
+
+  for (const [key, translations] of Object.entries(set)) {
+    if (!translations || typeof translations !== "object") continue;
+
+    const placeholderName = toTemplateTextPlaceholderName_(key);
+    if (!placeholderName) continue;
+
+    out[placeholderName] = String(
+      translations[normalizedLang] ||
+      translations.en ||
+      ""
+    );
+  }
+
+  /*
+   * Backward compatibility:
+   * intro   -> tplIntroText
+   * closing -> tplClosingText
+   *
+   * Already handled by the loop above, but kept intentionally clear.
+   */
+  return out;
+}
+
+
 
 function toMinorUnits_(amount) {
   return Math.round(Number(amount || 0) * 100);
@@ -3742,11 +5549,11 @@ exports.createTicketCheckoutSession = onRequestV2(
       }
 
       const { amount, amountMinor, currency } = readTicketAmount_(ticket);
-       
-       //Log running mode prod/dev
-       console.log("[payment] env mode raw:", process.env.MSI_PAYMENT_MODE || "(missing)");
-       console.log("[payment] project:", firebaseProjectId);
-      
+
+      //Log running mode prod/dev
+      console.log("[payment] env mode raw:", process.env.MSI_PAYMENT_MODE || "(missing)");
+      console.log("[payment] project:", firebaseProjectId);
+
       const paymentMode = getPaymentMode_();
 
       console.log("[payment] resolved paymentMode:", paymentMode);
@@ -3771,8 +5578,8 @@ exports.createTicketCheckoutSession = onRequestV2(
       }
 
       // Stripe key is read only when we are actually using Stripe.
-       const stripeKey = STRIPE_SECRET_KEY.value();
-       computeStripeModeSafety_(stripeKey);
+      const stripeKey = STRIPE_SECRET_KEY.value();
+      computeStripeModeSafety_(stripeKey);
 
 
 
@@ -3797,34 +5604,34 @@ exports.createTicketCheckoutSession = onRequestV2(
       //This prevents Stripe from accepting payment if an old/bad draft already exists.
       //Now even if a broken ticket reaches Host Admin, Stripe checkout will be blocked.
       const checkoutPdfQrQuantity =
-          Number(ticket?.commercial?.pdfQrQuantity || 0) ||
-          Number(ticket?.pdfQrQuantity || 0) ||
-          Number(ticket?.billableTicketQuantity || 0) ||
-          0;
+        Number(ticket?.commercial?.pdfQrQuantity || 0) ||
+        Number(ticket?.pdfQrQuantity || 0) ||
+        Number(ticket?.billableTicketQuantity || 0) ||
+        0;
 
-        const checkoutGuestCount = Array.isArray(ticket?.form?.guestList)
-          ? ticket.form.guestList.map(x => String(x || "").trim()).filter(Boolean).length
-          : 0;
+      const checkoutGuestCount = Array.isArray(ticket?.form?.guestList)
+        ? ticket.form.guestList.map(x => String(x || "").trim()).filter(Boolean).length
+        : 0;
 
-        if (checkoutPdfQrQuantity > 0) {
-          if (checkoutGuestCount <= 0) {
-            return res.status(409).json({
-              ok: false,
-              error: "PDF/QR tickets require guest names before payment.",
-              code: "pdf_qr_requires_guest_names",
-            });
-          }
-
-          if (checkoutPdfQrQuantity !== checkoutGuestCount) {
-            return res.status(409).json({
-              ok: false,
-              error:
-                `PDF/QR quantity must match guest names before payment. ` +
-                `Guest names: ${checkoutGuestCount}, PDF/QR quantity: ${checkoutPdfQrQuantity}.`,
-              code: "pdf_qr_quantity_guest_mismatch",
-            });
-          }
+      if (checkoutPdfQrQuantity > 0) {
+        if (checkoutGuestCount <= 0) {
+          return res.status(409).json({
+            ok: false,
+            error: "PDF/QR tickets require guest names before payment.",
+            code: "pdf_qr_requires_guest_names",
+          });
         }
+
+        if (checkoutPdfQrQuantity !== checkoutGuestCount) {
+          return res.status(409).json({
+            ok: false,
+            error:
+              `PDF/QR quantity must match guest names before payment. ` +
+              `Guest names: ${checkoutGuestCount}, PDF/QR quantity: ${checkoutPdfQrQuantity}.`,
+            code: "pdf_qr_quantity_guest_mismatch",
+          });
+        }
+      }
 
 
       const session = await stripe.checkout.sessions.create({
@@ -3891,6 +5698,1333 @@ exports.createTicketCheckoutSession = onRequestV2(
 );
 
 
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+========================= MSI QR CHECKOUT HELPERS + ENDPOINT ========================= 
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::*/
+
+function getScannerPricingCatalog_() {
+  // Uses global catalog if you added it already; otherwise falls back safely.
+  if (typeof MSI_QR_PRICING_CATALOG !== "undefined" && MSI_QR_PRICING_CATALOG) {
+    return MSI_QR_PRICING_CATALOG;
+  }
+
+  return {
+    version: "msiqr-2026-05-v1",
+    currency: "EUR",
+    plans: {
+      msiqr_starter: {
+        label: "MSI QR Starter",
+        amount: 29,
+        scanAllowance: 200,
+        hostSeatIncluded: true,
+        includedDelegateSeats: 0,
+        advancedReporting: false,
+        entitlementTermDays: 365,
+      },
+      msiqr_standard: {
+        label: "MSI QR Standard",
+        amount: 59,
+        scanAllowance: 500,
+        hostSeatIncluded: true,
+        includedDelegateSeats: 1,
+        advancedReporting: false,
+        entitlementTermDays: 365,
+      },
+      msiqr_pro: {
+        label: "MSI QR Pro",
+        amount: 119,
+        scanAllowance: 1500,
+        hostSeatIncluded: true,
+        includedDelegateSeats: 3,
+        advancedReporting: true,
+        entitlementTermDays: 365,
+      },
+    },
+    addons: {
+      extraDelegateSeatAmount: 12,
+      extra250ScansAmount: 12,
+      extra1000ScansAmount: 35,
+      advancedReportingAmount: 19,
+    },
+  };
+}
+
+function getScannerCheckoutBaseUrl_() {
+  if (firebaseProjectId === "myspecialinvitation-dev") {
+    return "https://msiqrcode-dev.web.app";
+  }
+  return "https://www.msiqrcode.com";
+}
+
+function normalizeScannerPlanCode_(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+
+  const map = {
+    starter: "msiqr_starter",
+    standard: "msiqr_standard",
+    pro: "msiqr_pro",
+    msiqrstarter: "msiqr_starter",
+    msiqrstandard: "msiqr_standard",
+    msiqrpro: "msiqr_pro",
+  };
+
+  return map[s] || s || "msiqr_starter";
+}
+
+function readScannerAddOnInt_(value, max = 100) {
+  const n = Number(value || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(max, Math.floor(n));
+}
+
+function readScannerBool_(value) {
+  return value === true || String(value || "").trim().toLowerCase() === "true";
+}
+
+function buildScannerEntitlementId_() {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `ENT-${Date.now()}-${rand}`.toUpperCase();
+}
+
+function computeScannerCommercialSnapshot_(payload = {}) {
+  const catalog = getScannerPricingCatalog_();
+  const planCode = normalizeScannerPlanCode_(payload.planCode);
+  const plan = catalog.plans?.[planCode];
+
+  if (!plan) {
+    throw new Error(`Unknown MSI QR planCode: ${planCode}`);
+  }
+
+  const extraDelegateSeats = readScannerAddOnInt_(payload.extraDelegateSeats, 20);
+  const extra250Scans = readScannerAddOnInt_(payload.extra250Scans, 50);
+  const extra1000Scans = readScannerAddOnInt_(payload.extra1000Scans, 20);
+
+  const planIncludesAdvancedReporting = !!plan.advancedReporting;
+  const advancedReportingRequested = readScannerBool_(payload.advancedReporting);
+  const advancedReporting = planIncludesAdvancedReporting || advancedReportingRequested;
+
+  const baseAmount = Number(plan.amount || 0);
+  const extraDelegateAmount = money2_(extraDelegateSeats * Number(catalog.addons?.extraDelegateSeatAmount || 0));
+  const extra250ScansAmount = money2_(extra250Scans * Number(catalog.addons?.extra250ScansAmount || 0));
+  const extra1000ScansAmount = money2_(extra1000Scans * Number(catalog.addons?.extra1000ScansAmount || 0));
+
+  const advancedReportingAmount =
+    !planIncludesAdvancedReporting && advancedReportingRequested
+      ? money2_(Number(catalog.addons?.advancedReportingAmount || 0))
+      : 0;
+
+  const finalAmount = money2_(
+    baseAmount +
+    extraDelegateAmount +
+    extra250ScansAmount +
+    extra1000ScansAmount +
+    advancedReportingAmount
+  );
+
+  const scanAllowance =
+    Number(plan.scanAllowance || 0) +
+    (extra250Scans * 250) +
+    (extra1000Scans * 1000);
+
+  const includedDelegateSeats = Number(plan.includedDelegateSeats || 0);
+  const maxDelegateSeats = includedDelegateSeats + extraDelegateSeats;
+
+  return {
+    pricingVersion: String(catalog.version || "msiqr-2026-05-v1"),
+    product: "msiqrcode",
+    orderKind: "scanner_entitlement",
+
+    planCode,
+    planLabel: String(plan.label || planCode),
+    currency: String(catalog.currency || "EUR").trim().toUpperCase(),
+
+    hostSeatIncluded: !!plan.hostSeatIncluded,
+    includedDelegateSeats,
+    extraDelegateSeats,
+    maxDelegateSeats,
+
+    baseScanAllowance: Number(plan.scanAllowance || 0),
+    extra250Scans,
+    extra1000Scans,
+    scanAllowance,
+
+    advancedReportingIncluded: planIncludesAdvancedReporting,
+    advancedReportingRequested,
+    advancedReporting,
+
+    entitlementTermDays: Number(plan.entitlementTermDays || 365),
+
+    baseAmount: money2_(baseAmount),
+    extraDelegateAmount,
+    extra250ScansAmount,
+    extra1000ScansAmount,
+    advancedReportingAmount,
+    finalAmount,
+    finalAmountMinor: toMinorUnits_(finalAmount),
+  };
+}
+
+exports.createScannerCheckoutSession = onRequestV2(
+  {
+    region: REGION,
+    cors: false,
+    timeoutSeconds: 60,
+    memory: "256MiB",
+    secrets: [STRIPE_SECRET_KEY],
+  },
+  async (req, res) => {
+    const { allowed, preflightHandled } = setCors(req, res);
+    if (preflightHandled) return;
+
+    const origin = req.headers.origin || "";
+    if (origin && !allowed) {
+      return res.status(403).json({ error: "Origin not allowed." });
+    }
+
+    if (req.method !== "POST") {
+      return res.status(405).json({ error: "Method not allowed." });
+    }
+
+    try {
+      const uid = await requireAuthUid(req);
+
+      const authUser = await admin.auth().getUser(uid).catch(() => null);
+      const ownerEmail = String(
+        req.body?.ownerEmail ||
+        authUser?.email ||
+        ""
+      ).trim().toLowerCase();
+
+      if (!ownerEmail) {
+        return res.status(400).json({
+          error: "Missing owner email for MSI QR checkout.",
+        });
+      }
+
+      const preferredLanguage = normalizeEmailLanguage(
+        req.body?.language ||
+        req.body?.preferredLanguage ||
+        "en"
+      );
+
+      const db = admin.database();
+
+      const activeEntitlement = await getOwnerActiveEntitlement_(db, uid);
+
+      console.log("[MSIQR DUPLICATE GUARD] uid:", uid);
+      console.log("[MSIQR DUPLICATE GUARD] activeEntitlement:", activeEntitlement);
+
+      if (activeEntitlement) {
+        return res.status(409).json({
+          ok: false,
+          code: "scanner_entitlement_already_active",
+          error:
+            "An active MSI QR entitlement already exists for this account. " +
+            "A new purchase is blocked to prevent duplicate payment." +
+            "You can contact support@myspecialInvitation.com for assistance",
+          entitlementId: activeEntitlement.id,
+          validTo: activeEntitlement.validTo || null,
+          planCode: activeEntitlement.planCode || null,
+        });
+      }
+
+      const pendingEntitlement = await getOwnerPendingScannerCheckout_(db, uid);
+
+      console.log("[MSIQR DUPLICATE GUARD] pendingEntitlement:", pendingEntitlement);
+
+      if (pendingEntitlement) {
+        return res.status(409).json({
+          ok: false,
+          code: "scanner_checkout_already_pending",
+          error:
+            "A recent MSI QR checkout is already in progress for this account. " +
+            "Please complete or wait for that checkout before starting another one.",
+          entitlementId: pendingEntitlement.id,
+        });
+      }
+
+      const paymentMode = computeStripeModeSafety_(STRIPE_SECRET_KEY.value());
+      const commercial = computeScannerCommercialSnapshot_(req.body || {});
+      const entitlementId = buildScannerEntitlementId_();
+
+      const entitlementRef = admin
+        .database()
+        .ref(`scannerEntitlements/${uid}/${entitlementId}`);
+
+      const now = Date.now();
+      const baseUrl = getScannerCheckoutBaseUrl_();
+
+      const successUrl =
+        `${baseUrl}/delegates.html?scanner_checkout=success&entitlementId=${encodeURIComponent(entitlementId)}`;
+
+      const cancelUrl =
+        `${baseUrl}/delegates.html?scanner_checkout=cancel&entitlementId=${encodeURIComponent(entitlementId)}`;
+
+      const entitlementDraft = {
+        createdAt: now,
+        updatedAt: now,
+
+        ownerUid: uid,
+        ownerEmail,
+        preferredLanguage,
+
+        planCode: commercial.planCode,
+        planLabel: commercial.planLabel,
+
+        hostSeatIncluded: commercial.hostSeatIncluded,
+        includedDelegateSeats: commercial.includedDelegateSeats,
+        extraDelegateSeats: commercial.extraDelegateSeats,
+        maxDelegateSeats: commercial.maxDelegateSeats,
+
+        baseScanAllowance: commercial.baseScanAllowance,
+        extra250Scans: commercial.extra250Scans,
+        extra1000Scans: commercial.extra1000Scans,
+        scanAllowance: commercial.scanAllowance,
+
+        advancedReportingIncluded: commercial.advancedReportingIncluded,
+        advancedReportingRequested: commercial.advancedReportingRequested,
+        advancedReporting: commercial.advancedReporting,
+
+        pricingVersion: commercial.pricingVersion,
+        currency: commercial.currency,
+        baseAmount: commercial.baseAmount,
+        extraDelegateAmount: commercial.extraDelegateAmount,
+        extra250ScansAmount: commercial.extra250ScansAmount,
+        extra1000ScansAmount: commercial.extra1000ScansAmount,
+        advancedReportingAmount: commercial.advancedReportingAmount,
+        finalAmount: commercial.finalAmount,
+        finalAmountMinor: commercial.finalAmountMinor,
+
+        paymentProvider: paymentMode === "manual_review" ? "manual" : "stripe",
+        paymentRef: null,
+        paymentStatus: "pending",
+
+        status: paymentMode === "manual_review" ? "review" : "pending_payment",
+
+        validFrom: null,
+        validTo: null,
+
+        payment: {
+          status: paymentMode === "manual_review" ? "review" : "pending",
+          provider: paymentMode === "manual_review" ? "manual" : "stripe",
+          mode: paymentMode,
+          currency: commercial.currency,
+          amountDue: commercial.finalAmount,
+          amountDueMinor: commercial.finalAmountMinor,
+          checkoutSessionId: null,
+          checkoutCreatedAt: null,
+          checkoutCreatedBy: uid,
+          reviewStartedAt: paymentMode === "manual_review" ? now : null,
+          reviewStartedBy: paymentMode === "manual_review" ? uid : null,
+        },
+      };
+
+      await entitlementRef.set(entitlementDraft);
+
+      if (paymentMode === "manual_review") {
+        return res.status(200).json({
+          ok: true,
+          mode: paymentMode,
+          entitlementId,
+          manualReview: true,
+          message: "MSI QR entitlement placed in payment review mode.",
+        });
+      }
+
+      const stripe = stripeFactory(STRIPE_SECRET_KEY.value());
+
+      const session = await stripe.checkout.sessions.create({
+        mode: "payment",
+        success_url: successUrl,
+        cancel_url: cancelUrl,
+        customer_email: ownerEmail || undefined,
+        client_reference_id: entitlementId,
+        metadata: {
+          product: commercial.product,
+          orderKind: commercial.orderKind,
+          firebaseProjectId,
+          ownerUid: uid,
+          ownerEmail,
+          entitlementId,
+          preferredLanguage,
+
+          pricingVersion: commercial.pricingVersion,
+          planCode: commercial.planCode,
+          planLabel: commercial.planLabel,
+
+          hostSeatIncluded: String(commercial.hostSeatIncluded),
+          includedDelegateSeats: String(commercial.includedDelegateSeats),
+          extraDelegateSeats: String(commercial.extraDelegateSeats),
+          maxDelegateSeats: String(commercial.maxDelegateSeats),
+
+          baseScanAllowance: String(commercial.baseScanAllowance),
+          extra250Scans: String(commercial.extra250Scans),
+          extra1000Scans: String(commercial.extra1000Scans),
+          scanAllowance: String(commercial.scanAllowance),
+
+          advancedReporting: String(commercial.advancedReporting),
+
+          finalAmount: String(commercial.finalAmount),
+          finalAmountMinor: String(commercial.finalAmountMinor),
+          currency: String(commercial.currency || "").toLowerCase(),
+        },
+        line_items: [
+          {
+            quantity: 1,
+            price_data: {
+              currency: String(commercial.currency || "EUR").toLowerCase(),
+              unit_amount: commercial.finalAmountMinor,
+              product_data: {
+                name: commercial.planLabel,
+                description:
+                  `MSI QR entitlement ${entitlementId} · ` +
+                  `${commercial.scanAllowance} scans · ` +
+                  `${commercial.maxDelegateSeats} delegate seat(s)`,
+              },
+            },
+          },
+        ],
+      });
+
+      await entitlementRef.update({
+        updatedAt: Date.now(),
+        paymentProvider: "stripe",
+        paymentStatus: "pending",
+        status: "pending_payment",
+        "payment/status": "checkout_created",
+        "payment/provider": "stripe",
+        "payment/mode": paymentMode,
+        "payment/currency": commercial.currency,
+        "payment/amountDue": commercial.finalAmount,
+        "payment/amountDueMinor": commercial.finalAmountMinor,
+        "payment/checkoutSessionId": session.id,
+        "payment/checkoutCreatedAt": Date.now(),
+        "payment/checkoutCreatedBy": uid,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        mode: paymentMode,
+        entitlementId,
+        checkoutSessionId: session.id,
+        url: session.url,
+      });
+    } catch (err) {
+      console.error("[createScannerCheckoutSession] failed:", err);
+      return res.status(500).json({
+        error: err?.message || "Internal error.",
+      });
+    }
+  }
+);
+
+/* ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+===================== END MSI QR CHECKOUT HELPERS + ENDPOINT ===================== 
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::*/
+
+
+
+/* ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+ ========================= MSI QR STRIPE WEBHOOK HELPERS ========================= 
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::*/
+function getScannerLandingUrlForProject_() {
+  if (firebaseProjectId === "myspecialinvitation-dev") {
+    return "https://msiqrcode-dev.web.app/scanner.html";
+  }
+  return "https://www.msiqrcode.com/scanner.html";
+}
+
+async function upsertScannerOwnerAccessScope_({
+  ownerUid,
+  entitlementId,
+  validFrom,
+  validTo,
+}) {
+  const scopeId = `SCN-OWNER-${entitlementId}`;
+  const ref = admin.database().ref(`accessScopes/${ownerUid}/${scopeId}`);
+
+  await ref.update({
+    kind: "scanner",
+    label: "MSI QR Code",
+    landingUrl: getScannerLandingUrlForProject_(),
+    scopeId,
+    status: "active",
+    targetId: entitlementId,
+    validFrom: Number(validFrom || Date.now()),
+    validTo: Number(validTo || 0),
+    meta: {
+      accessMode: "owner",
+      entitlementId,
+      ownerUid,
+      source: "scannerEntitlements",
+    },
+  });
+
+  return scopeId;
+}
+
+async function fulfillScannerEntitlementStripePayment_(session) {
+  const metadata = session?.metadata || {};
+
+  const ownerUid = String(metadata.ownerUid || "").trim();
+  const entitlementId = String(
+    metadata.entitlementId ||
+    session?.client_reference_id ||
+    ""
+  ).trim();
+
+  if (!ownerUid || !entitlementId) {
+    console.warn("[stripeWebhook][msiqr] missing ownerUid or entitlementId:", {
+      sessionId: session?.id,
+      ownerUid,
+      entitlementId,
+    });
+    return { ok: true, skipped: "missing_owner_or_entitlement" };
+  }
+
+  const entitlementRef = admin.database().ref(`scannerEntitlements/${ownerUid}/${entitlementId}`);
+  const snap = await entitlementRef.get();
+
+  if (!snap.exists()) {
+    console.warn("[stripeWebhook][msiqr] entitlement not found:", {
+      sessionId: session?.id,
+      ownerUid,
+      entitlementId,
+    });
+    return { ok: true, skipped: "entitlement_not_found" };
+  }
+
+  const entitlement = snap.val() || {};
+  const expectedMinor =
+    Number(entitlement?.finalAmountMinor || 0) ||
+    Number(metadata?.finalAmountMinor || 0);
+
+  const paidMinor = Number(session?.amount_total || 0);
+  const currency = String(
+    session?.currency ||
+    entitlement?.currency ||
+    metadata?.currency ||
+    "eur"
+  ).toUpperCase();
+
+  if (expectedMinor > 0 && paidMinor !== expectedMinor) {
+    console.error("[stripeWebhook][msiqr] amount mismatch:", {
+      entitlementId,
+      sessionId: session?.id,
+      expectedMinor,
+      paidMinor,
+    });
+
+    await entitlementRef.update({
+      updatedAt: Date.now(),
+      paymentStatus: "amount_mismatch",
+      paymentRef: session?.payment_intent || session?.id || null,
+      status: "payment_error",
+      payment: {
+        ...(entitlement.payment || {}),
+        status: "amount_mismatch",
+        provider: "stripe",
+        paymentRef: session?.payment_intent || session?.id || null,
+        checkoutSessionId: session?.id || null,
+        amountPaidMinor: paidMinor,
+        amountExpectedMinor: expectedMinor,
+        currency,
+        errorAt: Date.now(),
+        error: "Stripe amount_total did not match scannerEntitlements.finalAmountMinor.",
+      },
+    });
+
+    return { ok: true, skipped: "amount_mismatch" };
+  }
+
+  const now = Date.now();
+  const termDays = Number(entitlement?.entitlementTermDays || 365);
+  const validFrom = now;
+  const validTo =
+    Number(entitlement?.validTo || 0) > now
+      ? Number(entitlement.validTo)
+      : now + (termDays * 24 * 60 * 60 * 1000);
+
+  await entitlementRef.update({
+    updatedAt: now,
+
+    paymentProvider: "stripe",
+    paymentRef: session?.payment_intent || session?.id || null,
+    paymentStatus: "paid",
+
+    status: "active",
+    validFrom,
+    validTo,
+
+    payment: {
+      ...(entitlement.payment || {}),
+      status: "paid",
+      provider: "stripe",
+      paymentProvider: "stripe",
+      paymentRef: session?.payment_intent || session?.id || null,
+      checkoutSessionId: session?.id || null,
+      amountPaid: paidMinor / 100,
+      amountPaidMinor: paidMinor,
+      currency,
+      paidAt: now,
+      stripeCustomerId: session?.customer || null,
+      stripePaymentStatus: String(session?.payment_status || "").toLowerCase(),
+    },
+  });
+
+  const scopeId = await upsertScannerOwnerAccessScope_({
+    ownerUid,
+    entitlementId,
+    validFrom,
+    validTo,
+  });
+
+  await notifyScannerEntitlementActivatedOnce_({
+    ownerUid,
+    entitlementId,
+    entitlement: {
+      ...entitlement,
+      validFrom,
+      validTo,
+    },
+    scopeId,
+    source: "scanner-payment-trigger",
+  });
+
+  console.log("[stripeWebhook][msiqr] entitlement activated:", {
+    entitlementId,
+    ownerUid,
+    scopeId,
+    sessionId: session?.id,
+    paidMinor,
+    currency,
+  });
+
+  return {
+    ok: true,
+    entitlementId,
+    ownerUid,
+    scopeId,
+  };
+}
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+===================== END MSI QR STRIPE WEBHOOK HELPERS ===================== 
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+/* What this (stripeWebhook)  does
+For invitations
+It keeps your current behavior intact:
+resolves ticketId
+checks session.amount_total
+marks tickets/{ticketId}/payment/* as paid
+sets tickets/{ticketId}/access/paymentStatus = paid
+which is your existing invitation payment path
+For MSI QR
+
+It adds a separate branch based on:
+
+metadata.product === "msiqrcode"
+
+Then it:
+loads scannerEntitlements/{ownerUid}/{entitlementId}
+verifies the paid amount against finalAmountMinor
+sets:
+paymentStatus = paid
+paymentRef = session.payment_intent || session.id
+status = active
+validFrom
+validTo
+creates/updates scanner owner access scope under accessScopes/{ownerUid}/SCN-OWNER-{entitlementId}
+matching the shape you already use for scanner owner access
+Important note
+
+This assumes you already added the earlier createScannerCheckoutSession function and that it writes:
+
+scannerEntitlements/{ownerUid}/{entitlementId}
+metadata containing:
+product = "msiqrcode"
+ownerUid
+entitlementId
+finalAmountMinor
+**/
+
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+===================== SAVE MY DATE PUBLIC PAGE HELPERS ========================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+const SMD_PUBLIC_BASE_URL_ =
+  firebaseProjectId === "myspecialinvitation-dev"
+    ? "https://savemysidate-dev.web.app"
+    : "https://www.savemysidate.com";
+
+function smdCreatePublicToken_() {
+  return require("crypto").randomBytes(24).toString("hex");
+}
+
+function smdBuildPublicViewUrl_(orderId, token) {
+  return `${SMD_PUBLIC_BASE_URL_}/view.html?order=${encodeURIComponent(orderId)}&token=${encodeURIComponent(token)}`;
+}
+
+function smdNormalizeAvailabilityAnswer_(value) {
+  const clean = String(value || "").trim().toLowerCase();
+
+  if (["yes", "no", "maybe"].includes(clean)) {
+    return clean;
+  }
+
+  return "";
+}
+
+function smdDefaultResponseSummary_() {
+  return {
+    yes: 0,
+    no: 0,
+    maybe: 0,
+    total: 0
+  };
+}
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+=================== END SAVE MY DATE PUBLIC PAGE HELPERS ======================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+================ SAVE MY DATE PUBLIC PAGE / RESPONSE HELPERS ==================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+// const SMD_PUBLIC_BASE_URL_ = "https://www.savemysidate.com";
+
+function smdCreatePublicToken_() {
+  return require("crypto").randomBytes(24).toString("hex");
+}
+
+function smdBuildPublicViewUrl_(orderId, token) {
+  return `${SMD_PUBLIC_BASE_URL_}/view.html?order=${encodeURIComponent(orderId)}&token=${encodeURIComponent(token)}`;
+}
+
+function smdNormalizeAvailabilityAnswer_(value) {
+  const clean = String(value || "").trim().toLowerCase();
+
+  if (["yes", "no", "maybe"].includes(clean)) {
+    return clean;
+  }
+
+  return "";
+}
+
+function smdDefaultResponseSummary_() {
+  return {
+    yes: 0,
+    no: 0,
+    maybe: 0,
+    total: 0
+  };
+}
+
+async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
+  const cleanOrderId = smdCleanString_(orderId, 120);
+
+  if (!cleanOrderId || !cleanOrderId.startsWith("SMD-")) {
+    const err = new Error("Invalid Save My Date order ID.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const orderRef = admin.database().ref(`saveMyDateOrders/${cleanOrderId}`);
+  const snap = await orderRef.get();
+
+  if (!snap.exists()) {
+    const err = new Error("Save My Date order not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = snap.val() || {};
+
+  const paymentStatus = String(
+    options.forcePaid === true ? "paid" : order?.payment?.status || ""
+  ).trim().toLowerCase();
+
+  if (paymentStatus !== "paid") {
+    return {
+      ok: false,
+      skipped: "not_paid",
+      orderId: cleanOrderId,
+      paymentStatus
+    };
+  }
+
+  const now = Date.now();
+
+  const existingToken = String(order?.publicPage?.token || "").trim();
+  const publicToken = existingToken || smdCreatePublicToken_();
+  const publicUrl = smdBuildPublicViewUrl_(cleanOrderId, publicToken);
+
+  const existingSummary =
+    order?.responses?.summary && typeof order.responses.summary === "object"
+      ? order.responses.summary
+      : smdDefaultResponseSummary_();
+
+  const summary = {
+    yes: Number(existingSummary.yes || 0),
+    no: Number(existingSummary.no || 0),
+    maybe: Number(existingSummary.maybe || 0),
+    total: Number(existingSummary.total || 0)
+  };
+
+  const ownerUid = String(order.ownerUid || "").trim();
+
+  const updates = {};
+
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/enabled`] = true;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/token`] = publicToken;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/url`] = publicUrl;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/createdAt`] =
+    order?.publicPage?.createdAt || now;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/updatedAt`] = now;
+
+  updates[`saveMyDateOrders/${cleanOrderId}/responses/enabled`] = true;
+  updates[`saveMyDateOrders/${cleanOrderId}/responses/summary`] = summary;
+  updates[`saveMyDateOrders/${cleanOrderId}/updatedAt`] = now;
+
+  if (ownerUid) {
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/publicPageUrl`] =
+      publicUrl;
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/responsesTotal`] =
+      summary.total;
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/updatedAt`] = now;
+  }
+
+  await admin.database().ref().update(updates);
+
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    publicToken,
+    publicUrl,
+    summary
+  };
+}
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+============== END SAVE MY DATE PUBLIC PAGE / RESPONSE HELPERS ================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+
+
+async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
+  const cleanOrderId = smdCleanString_(orderId, 120);
+
+  if (!cleanOrderId || !cleanOrderId.startsWith("SMD-")) {
+    const err = new Error("Invalid Save My Date order ID.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const orderRef = admin.database().ref(`saveMyDateOrders/${cleanOrderId}`);
+  const snap = await orderRef.get();
+
+  if (!snap.exists()) {
+    const err = new Error("Save My Date order not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const order = snap.val() || {};
+
+  const paymentStatus = String(
+    options.forcePaid === true ? "paid" : order?.payment?.status || ""
+  ).trim().toLowerCase();
+
+  if (paymentStatus !== "paid") {
+    return {
+      ok: false,
+      skipped: "not_paid",
+      orderId: cleanOrderId,
+      paymentStatus
+    };
+  }
+
+  const now = Date.now();
+
+  const existingToken = String(order?.publicPage?.token || "").trim();
+  const publicToken = existingToken || smdCreatePublicToken_();
+  const publicUrl = smdBuildPublicViewUrl_(cleanOrderId, publicToken);
+
+  const existingSummary =
+    order?.responses?.summary && typeof order.responses.summary === "object"
+      ? order.responses.summary
+      : smdDefaultResponseSummary_();
+
+  const summary = {
+    yes: Number(existingSummary.yes || 0),
+    no: Number(existingSummary.no || 0),
+    maybe: Number(existingSummary.maybe || 0),
+    total: Number(existingSummary.total || 0)
+  };
+
+  const ownerUid = String(order.ownerUid || "").trim();
+
+  const updates = {};
+
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/enabled`] = true;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/token`] = publicToken;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/url`] = publicUrl;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/createdAt`] =
+    order?.publicPage?.createdAt || now;
+  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/updatedAt`] = now;
+
+  updates[`saveMyDateOrders/${cleanOrderId}/responses/enabled`] = true;
+  updates[`saveMyDateOrders/${cleanOrderId}/responses/summary`] = summary;
+
+  updates[`saveMyDateOrders/${cleanOrderId}/updatedAt`] = now;
+
+  if (ownerUid) {
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/publicPageUrl`] =
+      publicUrl;
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/responsesTotal`] =
+      summary.total;
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/updatedAt`] = now;
+  }
+
+  await admin.database().ref().update(updates);
+
+  return {
+    ok: true,
+    orderId: cleanOrderId,
+    publicToken,
+    publicUrl,
+    summary
+  };
+}
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+============== END SAVE MY DATE PUBLIC PAGE ENSURE HELPER =====================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+================ SAVE MY DATE HOST READY EMAIL HELPER =========================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+function smdEmailEscapeHtml_(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function smdHostManageUrl_(orderId) {
+  return `${SMD_PUBLIC_BASE_URL_}/success.html?order=${encodeURIComponent(orderId)}`;
+}
+
+async function sendSaveMyDateHostReadyEmail_(orderId, publicUrl) {
+  const cleanOrderId = smdCleanString_(orderId, 120);
+
+  if (!cleanOrderId || !cleanOrderId.startsWith("SMD-")) {
+    return {
+      ok: false,
+      skipped: "invalid_order_id"
+    };
+  }
+
+  const orderRef = admin.database().ref(`saveMyDateOrders/${cleanOrderId}`);
+  const snap = await orderRef.get();
+
+  if (!snap.exists()) {
+    return {
+      ok: false,
+      skipped: "order_not_found",
+      orderId: cleanOrderId
+    };
+  }
+
+  const order = snap.val() || {};
+  const emailState = String(
+    order?.payment?.confirmationEmail?.state || ""
+  ).trim().toLowerCase();
+
+  if (emailState === "sent") {
+    console.log("[SMD email] host ready email already sent:", {
+      orderId: cleanOrderId
+    });
+
+    return {
+      ok: true,
+      skipped: "already_sent",
+      orderId: cleanOrderId
+    };
+  }
+
+  const to = smdCleanString_(order.ownerEmail || "", 180);
+
+  if (!to) {
+    await orderRef.child("payment/confirmationEmail").update({
+      state: "skipped",
+      reason: "missing_owner_email",
+      updatedAt: Date.now()
+    });
+
+    return {
+      ok: false,
+      skipped: "missing_owner_email",
+      orderId: cleanOrderId
+    };
+  }
+
+  const form = order.form || {};
+  const hostName = smdCleanString_(form.hostName || "Host", 120);
+  const eventReason = smdCleanString_(
+    form.eventReason || form.eventName || "Save My Date",
+    120
+  );
+  const date = smdCleanString_(form.date || "", 40);
+  const cityCountry = smdCleanString_(form.cityCountry || "", 180);
+
+  const finalPublicUrl = String(
+    publicUrl ||
+    order?.publicPage?.url ||
+    ""
+  ).trim();
+
+  const manageUrl = smdHostManageUrl_(cleanOrderId);
+
+  if (!finalPublicUrl) {
+    await orderRef.child("payment/confirmationEmail").update({
+      state: "skipped",
+      reason: "missing_public_url",
+      updatedAt: Date.now()
+    });
+
+    return {
+      ok: false,
+      skipped: "missing_public_url",
+      orderId: cleanOrderId
+    };
+  }
+
+  const now = Date.now();
+
+  await orderRef.child("payment/confirmationEmail").update({
+    state: "sending",
+    startedAt: now,
+    updatedAt: now
+  });
+
+  const subject = "Your Save My Date is ready";
+
+  const html = [
+    `<p>Hello ${smdEmailEscapeHtml_(hostName)},</p>`,
+
+    `<p>Your Save My Date payment has been received and your page is ready.</p>`,
+
+    `<h3>Guest share link</h3>`,
+    `<p>Send this link to guests so they can view your Save My Date and respond:</p>`,
+    `<p><a href="${smdEmailEscapeHtml_(finalPublicUrl)}">${smdEmailEscapeHtml_(finalPublicUrl)}</a></p>`,
+
+    `<h3>Manage responses</h3>`,
+    `<p>Use this host link to view your Yes / No / Maybe response summary:</p>`,
+    `<p><a href="${smdEmailEscapeHtml_(manageUrl)}">${smdEmailEscapeHtml_(manageUrl)}</a></p>`,
+
+    `<h3>Event details</h3>`,
+    `<ul>`,
+    `<li><strong>Order ID:</strong> ${smdEmailEscapeHtml_(cleanOrderId)}</li>`,
+    `<li><strong>Event / Reason:</strong> ${smdEmailEscapeHtml_(eventReason)}</li>`,
+    date
+      ? `<li><strong>Date:</strong> ${smdEmailEscapeHtml_(date)}</li>`
+      : "",
+    cityCountry
+      ? `<li><strong>Location:</strong> ${smdEmailEscapeHtml_(cityCountry)}</li>`
+      : "",
+    `</ul>`,
+
+    `<p>Thank you,<br/>Save My Date</p>`
+  ].filter(Boolean).join("\n");
+
+  try {
+    await sendSupportEmailWithTimeout(
+      {
+        to,
+        subject,
+        html,
+        replyTo: "no-reply@myspecialinvitation.com"
+      },
+      15000
+    );
+
+    const sentAt = Date.now();
+
+    await orderRef.child("payment/confirmationEmail").update({
+      state: "sent",
+      sentAt,
+      updatedAt: sentAt,
+      to,
+      subject
+    });
+
+    console.log("[SMD email] host ready email sent:", {
+      orderId: cleanOrderId,
+      to
+    });
+
+    return {
+      ok: true,
+      orderId: cleanOrderId,
+      sent: true
+    };
+  } catch (err) {
+    const errorAt = Date.now();
+
+    await orderRef.child("payment/confirmationEmail").update({
+      state: "error",
+      errorAt,
+      updatedAt: errorAt,
+      error: err?.message || String(err)
+    });
+
+    console.error("[SMD email] host ready email failed:", {
+      orderId: cleanOrderId,
+      to,
+      error: err?.message || String(err)
+    });
+
+    return {
+      ok: false,
+      orderId: cleanOrderId,
+      error: err?.message || String(err)
+    };
+  }
+}
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+============== END SAVE MY DATE HOST READY EMAIL HELPER =======================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+===================== SAVE MY DATE STRIPE WEBHOOK HELPERS =====================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+async function fulfillSaveMyDateStripePayment_(session) {
+  const metadata = session?.metadata || {};
+
+  const orderId = String(
+    metadata.orderId ||
+    session?.client_reference_id ||
+    ""
+  ).trim();
+
+  if (!orderId || !orderId.startsWith("SMD-")) {
+    console.warn("[stripeWebhook][smd] missing or invalid orderId:", {
+      sessionId: session?.id,
+      orderId
+    });
+
+    return {
+      ok: true,
+      skipped: "missing_or_invalid_order_id"
+    };
+  }
+
+  const orderRef = admin.database().ref(`saveMyDateOrders/${orderId}`);
+  const snap = await orderRef.get();
+
+  if (!snap.exists()) {
+    console.warn("[stripeWebhook][smd] order not found:", {
+      sessionId: session?.id,
+      orderId
+    });
+
+    return {
+      ok: true,
+      skipped: "smd_order_not_found",
+      orderId
+    };
+  }
+
+  const order = snap.val() || {};
+  const ownerUid = String(order.ownerUid || metadata.ownerUid || "").trim();
+
+  const expectedMinor =
+    Number(order?.commercial?.finalAmountMinor || 0) ||
+    Number(metadata?.finalAmountMinor || 0);
+
+  const paidMinor = Number(session?.amount_total || 0);
+
+  const currency = String(
+    session?.currency ||
+    order?.commercial?.currency ||
+    metadata?.currency ||
+    "eur"
+  ).toUpperCase();
+
+  if (expectedMinor > 0 && paidMinor !== expectedMinor) {
+    console.error("[stripeWebhook][smd] amount mismatch:", {
+      orderId,
+      sessionId: session?.id,
+      expectedMinor,
+      paidMinor
+    });
+
+    const now = Date.now();
+    const updates = {};
+
+    updates[`saveMyDateOrders/${orderId}/payment/status`] = "amount_mismatch";
+    updates[`saveMyDateOrders/${orderId}/payment/provider`] = "stripe";
+    updates[`saveMyDateOrders/${orderId}/payment/paymentRef`] =
+      session?.payment_intent || session?.id || "";
+    updates[`saveMyDateOrders/${orderId}/payment/checkoutSessionId`] =
+      session?.id || "";
+    updates[`saveMyDateOrders/${orderId}/payment/amountPaidMinor`] = paidMinor;
+    updates[`saveMyDateOrders/${orderId}/payment/amountExpectedMinor`] =
+      expectedMinor;
+    updates[`saveMyDateOrders/${orderId}/payment/currency`] = currency;
+    updates[`saveMyDateOrders/${orderId}/payment/errorAt`] = now;
+    updates[`saveMyDateOrders/${orderId}/payment/error`] =
+      "Stripe amount_total did not match saveMyDateOrders commercial.finalAmountMinor.";
+
+    updates[`saveMyDateOrders/${orderId}/access/paymentStatus`] =
+      "amount_mismatch";
+    updates[`saveMyDateOrders/${orderId}/status/overall`] = "payment_error";
+    updates[`saveMyDateOrders/${orderId}/updatedAt`] = now;
+
+    if (ownerUid) {
+      updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/paymentStatus`] =
+        "amount_mismatch";
+      updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/updatedAt`] = now;
+    }
+
+    await admin.database().ref().update(updates);
+
+    return {
+      ok: true,
+      skipped: "amount_mismatch",
+      orderId
+    };
+  }
+
+  const existingPaymentStatus = String(order?.payment?.status || "")
+    .trim()
+    .toLowerCase();
+
+  if (existingPaymentStatus === "paid") {
+    const ensured = await ensureSaveMyDatePublicPageForPaidOrder_(orderId, {
+      forcePaid: true
+    });
+
+    const emailResult = await sendSaveMyDateHostReadyEmail_(
+      orderId,
+      ensured.publicUrl || ""
+    );
+
+    console.log("[stripeWebhook][smd] already paid; public page/email ensured:", {
+      orderId,
+      sessionId: session?.id,
+      publicUrl: ensured.publicUrl || "",
+      emailResult
+    });
+
+    return {
+      ok: true,
+      orderId,
+      alreadyPaid: true,
+      publicUrl: ensured.publicUrl || "",
+      emailResult
+    };
+  }
+
+  const now = Date.now();
+  const paymentRef = session?.payment_intent || session?.id || "";
+  const updates = {};
+
+  updates[`saveMyDateOrders/${orderId}/payment/status`] = "paid";
+  updates[`saveMyDateOrders/${orderId}/payment/provider`] = "stripe";
+  updates[`saveMyDateOrders/${orderId}/payment/paymentProvider`] = "stripe";
+  updates[`saveMyDateOrders/${orderId}/payment/paymentRef`] = paymentRef;
+  updates[`saveMyDateOrders/${orderId}/payment/checkoutSessionId`] =
+    session?.id || "";
+  updates[`saveMyDateOrders/${orderId}/payment/amountPaid`] = paidMinor / 100;
+  updates[`saveMyDateOrders/${orderId}/payment/amountPaidMinor`] = paidMinor;
+  updates[`saveMyDateOrders/${orderId}/payment/currency`] = currency;
+  updates[`saveMyDateOrders/${orderId}/payment/paidAt`] = now;
+  updates[`saveMyDateOrders/${orderId}/payment/stripePaymentStatus`] =
+    String(session?.payment_status || "").trim().toLowerCase();
+
+  updates[`saveMyDateOrders/${orderId}/access/paymentStatus`] = "paid";
+  updates[`saveMyDateOrders/${orderId}/access/paidAt`] = now;
+  updates[`saveMyDateOrders/${orderId}/access/paymentProvider`] = "stripe";
+  updates[`saveMyDateOrders/${orderId}/access/paymentRef`] = paymentRef;
+  updates[`saveMyDateOrders/${orderId}/access/amountPaid`] = paidMinor / 100;
+  updates[`saveMyDateOrders/${orderId}/access/amountPaidMinor`] = paidMinor;
+
+  updates[`saveMyDateOrders/${orderId}/status/overall`] = "paid";
+  updates[`saveMyDateOrders/${orderId}/status/lifecycle`] =
+    "payment_confirmed";
+  updates[`saveMyDateOrders/${orderId}/updatedAt`] = now;
+
+  if (ownerUid) {
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/paymentStatus`] =
+      "paid";
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/paidAt`] = now;
+    updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/updatedAt`] = now;
+  }
+
+  await admin.database().ref().update(updates);
+
+  const ensured = await ensureSaveMyDatePublicPageForPaidOrder_(orderId, {
+    forcePaid: true
+  });
+
+  const emailResult = await sendSaveMyDateHostReadyEmail_(
+    orderId,
+    ensured.publicUrl || ""
+  );
+
+  console.log("[stripeWebhook][smd] order marked paid and public page/email ensured:", {
+    orderId,
+    ownerUid,
+    sessionId: session?.id,
+    paidMinor,
+    currency,
+    publicUrl: ensured.publicUrl || "",
+    emailResult
+  });
+
+  return {
+    ok: true,
+    orderId,
+    ownerUid,
+    paidMinor,
+    currency,
+    publicUrl: ensured.publicUrl || "",
+    emailResult
+  };
+}
+
+
+/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+=================== END SAVE MY DATE STRIPE WEBHOOK HELPERS ===================
+::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
+
+
+
+
 
 exports.stripeWebhook = onRequestV2(
   {
@@ -3921,6 +7055,142 @@ exports.stripeWebhook = onRequestV2(
     try {
       if (event.type === "checkout.session.completed") {
         const session = event.data.object;
+        const metadata = session?.metadata || {};
+
+        const product = String(metadata.product || "invitation").trim().toLowerCase();
+        const paymentStatus = String(session?.payment_status || "").toLowerCase();
+
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+        // ==================== SAVE MY DATE BRANCH =================
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+        if (product === "savemydate") {
+          const orderId = String(
+            metadata.orderId ||
+            session?.client_reference_id ||
+            ""
+          ).trim();
+
+          if (!orderId || !orderId.startsWith("SMD-")) {
+            console.warn("[stripeWebhook][smd] missing orderId:", {
+              sessionId: session?.id,
+              orderId
+            });
+
+            return res.status(200).json({
+              received: true,
+              product,
+              skipped: "missing_smd_order_id"
+            });
+          }
+
+          const orderRef = admin.database().ref(`saveMyDateOrders/${orderId}`);
+
+          if (paymentStatus !== "paid") {
+            console.log("[stripeWebhook][smd] checkout completed but not paid:", {
+              orderId,
+              sessionId: session.id,
+              paymentStatus
+            });
+
+            const now = Date.now();
+
+            const orderSnap = await orderRef.get();
+            const order = orderSnap.exists() ? orderSnap.val() || {} : {};
+            const ownerUid = String(order.ownerUid || metadata.ownerUid || "").trim();
+
+            const updates = {};
+
+            updates[`saveMyDateOrders/${orderId}/payment/status`] =
+              "checkout_completed_unpaid";
+            updates[`saveMyDateOrders/${orderId}/payment/provider`] = "stripe";
+            updates[`saveMyDateOrders/${orderId}/payment/checkoutSessionId`] =
+              session.id || "";
+            updates[`saveMyDateOrders/${orderId}/payment/updatedAt`] = now;
+            updates[`saveMyDateOrders/${orderId}/access/paymentStatus`] =
+              "checkout_completed_unpaid";
+            updates[`saveMyDateOrders/${orderId}/status/overall`] = "pending_payment";
+            updates[`saveMyDateOrders/${orderId}/updatedAt`] = now;
+
+            if (ownerUid) {
+              updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/paymentStatus`] =
+                "checkout_completed_unpaid";
+              updates[`saveMyDateOrdersByUid/${ownerUid}/${orderId}/updatedAt`] = now;
+            }
+
+            await admin.database().ref().update(updates);
+
+            return res.status(200).json({
+              received: true,
+              product,
+              skipped: "smd_not_paid",
+              orderId
+            });
+          }
+
+          const result = await fulfillSaveMyDateStripePayment_(session);
+
+          return res.status(200).json({
+            received: true,
+            product,
+            ...result
+          });
+        }
+
+
+
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+        // ==================== MSI QR BRANCH ====================
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+        if (product === "msiqrcode") {
+          const ownerUid = String(metadata.ownerUid || "").trim();
+          const entitlementId = String(
+            metadata.entitlementId ||
+            session?.client_reference_id ||
+            ""
+          ).trim();
+
+          if (!ownerUid || !entitlementId) {
+            console.warn("[stripeWebhook][msiqr] missing ownerUid or entitlementId:", {
+              sessionId: session?.id,
+              ownerUid,
+              entitlementId,
+            });
+            return res.status(200).json({ received: true, skipped: "missing_owner_or_entitlement" });
+          }
+
+          const entitlementRef = admin.database().ref(`scannerEntitlements/${ownerUid}/${entitlementId}`);
+
+          if (paymentStatus !== "paid") {
+            console.log("[stripeWebhook][msiqr] checkout completed but not paid:", {
+              entitlementId,
+              sessionId: session.id,
+              paymentStatus,
+            });
+
+            await entitlementRef.update({
+              updatedAt: Date.now(),
+              paymentStatus: "checkout_completed_unpaid",
+              status: "pending_payment",
+              payment: {
+                status: "checkout_completed_unpaid",
+                provider: "stripe",
+                checkoutSessionId: session.id,
+                updatedAt: Date.now(),
+              },
+            });
+
+            return res.status(200).json({ received: true, skipped: "msiqr_not_paid" });
+          }
+
+          const result = await fulfillScannerEntitlementStripePayment_(session);
+          return res.status(200).json({ received: true, product, ...result });
+        }
+
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+        // ==================== INVITATION BRANCH (EXISTING FLOW) ====================
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
         const ticketId = String(
           session?.metadata?.ticketId ||
@@ -3932,8 +7202,6 @@ exports.stripeWebhook = onRequestV2(
           console.warn("[stripeWebhook] missing ticketId on session:", session?.id);
           return res.status(200).json({ received: true, skipped: "missing_ticket_id" });
         }
-
-        const paymentStatus = String(session?.payment_status || "").toLowerCase();
 
         if (paymentStatus !== "paid") {
           console.log("[stripeWebhook] checkout completed but not paid:", {
@@ -4004,7 +7272,6 @@ exports.stripeWebhook = onRequestV2(
           "payment/stripeCustomerId": session.customer || null,
           "payment/stripePaymentStatus": paymentStatus,
 
-          // Critical: this is what triggers existing agent accrual.
           "access/paymentStatus": "paid",
           "access/paidAt": now,
           "access/paymentProvider": "stripe",
@@ -4012,30 +7279,6 @@ exports.stripeWebhook = onRequestV2(
           "access/amountPaid": paidMinor / 100,
           "access/amountPaidMinor": paidMinor,
         });
-
-/* 
-//Reason: Stripe should send the official payment receipt for 
-// Stripe payments. MSI should not send a duplicate “receipt” email there.
-
-//Stripe payment:
-//  Stripe sends official receipt
-//  MSI webhook marks ticket paid
-//  MSI agent accrual trigger runs
-
-// Manual payment:
-//  MSI may send its own receipt/confirmation later
-
-// Removed to avoid Stripe  dupe emailing
-//    await notifyHostPaymentReceiptOnce_({
-//          ticketId,
-//          ticket,
-//          amountPaid: paidMinor / 100,
-//          currency,
-//          paymentRef: session.payment_intent || session.id,
-//          provider: "stripe",
-//        });
-*/         
-
 
         console.log("[stripeWebhook] ticket marked paid:", {
           ticketId,
@@ -4055,51 +7298,79 @@ exports.stripeWebhook = onRequestV2(
 
 
 
-
-
-
-
-
-
-
+// 🔒 Simplified, robust CORS helper
 /**
  * ID: [CORS:setCors_v3]
  * Sets headers for the request and handles OPTIONS.
  * Returns true if the request was fully handled (OPTIONS), so you should `return`.
  */
-// 🔒 Simplified, robust CORS helper
 function setCors(req, res) {
-  const origin = req.headers.origin || "";
+  const origin = String(req.headers.origin || "").trim();
   const allowedOrigins = ALLOW_BY_PROJECT[firebaseProjectId] || new Set();
-  const isAllowed = origin && allowedOrigins.has(origin);
+  const allowed = !origin || allowedOrigins.has(origin);
 
   console.log("[CORS]", {
     project: firebaseProjectId,
     origin,
-    isAllowed,
+    allowed,
     method: req.method,
   });
 
-
-
-  if (req.method === "OPTIONS") {
-    if (isAllowed) {
-      res.set("Access-Control-Allow-Origin", origin);
-      res.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-      res.set("Access-Control-Allow-Headers", "Content-Type,Authorization");
-      res.set("Access-Control-Max-Age", "3600");
-    }
-    res.status(204).send("");
-    return { allowed: isAllowed, preflightHandled: true };
-  }
-
-  if (isAllowed) {
+  if (origin && allowed) {
     res.set("Access-Control-Allow-Origin", origin);
     res.set("Vary", "Origin");
   }
 
-  return { allowed: isAllowed, preflightHandled: false };
+  res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-Firebase-AppCheck"
+  );
+  res.set("Access-Control-Max-Age", "3600");
+
+  if (req.method === "OPTIONS") {
+    if (!allowed) {
+      res.status(403).send("Origin not allowed");
+      return {
+        allowed,
+        preflightHandled: true
+      };
+    }
+
+    res.status(204).send("");
+    return {
+      allowed,
+      preflightHandled: true
+    };
+  }
+
+  return {
+    allowed,
+    preflightHandled: false
+  };
 }
+
+//Boolean helper for SMD-style functions
+function handleCors_(req, res) {
+  const { allowed, preflightHandled } = setCors(req, res);
+
+  if (preflightHandled) return true;
+
+  const origin = String(req.headers.origin || "").trim();
+
+  if (origin && !allowed) {
+    return res.status(403).json({
+      ok: false,
+      error: "Origin not allowed"
+    });
+  }
+
+  return false;
+}
+
+
+
+
 
 //safeFilePart tuned to correct cinese/arabic characters 
 // Only sanitize for filename, not for Slides text / QR.
@@ -4182,15 +7453,41 @@ function buildWeddingPlaceholders(ticketId, ticket) {
   // Guest name: for now we leave blank (used later for guest-specific PDFs)
   placeholders["{{cell1a}}"] = "";
 
-  // Short story
-  placeholders["{{cell2a}}"] = pick(form, "Story", "story", "weddingStory");
+  // Main invitation note / message.
+  // For "others", keep the technical typeKey stable and use the host-defined description here.
+  placeholders["{{cell2a}}"] = pick(
+    form,
+    "Story",
+    "story",
+    "weddingStory",
+    "birthdayMessage",
+    "eventComment",
+    "conventionComment",
+    "inaugurationComment",
+    "otherInvitationDescription",
+    "comment"
+  );
 
-  // Bride & Groom combined
+  // Primary title / names line.
   const bride = pick(form, "Bride", "bride", "BrideNm", "brideName");
   const groom = pick(form, "Groom", "groom", "GroomNm", "groomName");
+  const genericName = pick(
+    form,
+    "otherInvitationLabel",
+    "name1",
+    "birthdayName",
+    "eventName",
+    "conventionName",
+    "inaugurationName",
+    "hostName",
+    "companyName",
+    "eventTitle",
+    "name",
+    "Name"
+  );
   const names =
     bride && groom ? `${bride} & ${groom}` :
-      bride || groom || "";
+      bride || groom || genericName || "";
   placeholders["{{cell3a}}"] = names;
 
   // Main image (cell4a) – prefer uploaded image; fall back to template image if you store it
@@ -4723,26 +8020,26 @@ async function deleteTicketHandler_(req, res) {
         "status/deletedBy": uid,
       });
     }
-      
-   /*
-     Why here
-     Because a deleted ticket should no longer count toward host access, 
-     so this is one of the clean eligibility-change points.
-   */
 
-     console.log("[hostScope] delete handler rebuilding host scopes for:", { ticketId, ownerUid });
+    /*
+      Why here
+      Because a deleted ticket should no longer count toward host access, 
+      so this is one of the clean eligibility-change points.
+    */
+
+    console.log("[hostScope] delete handler rebuilding host scopes for:", { ticketId, ownerUid });
 
     if (ownerUid) {
-  try {
-    await rebuildAndApplyHostScopesForOwnerUid_(ownerUid);
-  } catch (err) {
-    console.error("[hostScope] rebuild failed after delete:", {
-      ticketId,
-      ownerUid,
-      err: err?.message || String(err),
-    });
-  }
-}
+      try {
+        await rebuildAndApplyHostScopesForOwnerUid_(ownerUid);
+      } catch (err) {
+        console.error("[hostScope] rebuild failed after delete:", {
+          ticketId,
+          ownerUid,
+          err: err?.message || String(err),
+        });
+      }
+    }
     const shouldSend = await markDeleteEmailSentOnce(ticketId);
 
     if (shouldSend) {
@@ -5302,33 +8599,112 @@ exports.startPdfJobV2 = onRequestV2(
       const tSnap = await admin.database().ref(`tickets/${ticketId}`).get();
       if (!tSnap.exists()) return res.status(404).json({ error: "Ticket not found" });
 
-      
-       
-const tVal = tSnap.val() || {};
-const access = tVal?.access || {};
 
-// ✅ Owner check first
-if (!tVal?.ownerUid || tVal.ownerUid !== authUid) {
-  return res.status(403).json({
-    ok: false,
-    error: "Not allowed",
-  });
-}
 
-// ✅ PDF/QR purchase gate after owner is verified
-const purchasedPdfQrQuantity =
-  Number(tVal?.commercial?.pdfQrQuantity || 0) ||
-  Number(tVal?.pdfQrQuantity || 0) ||
-  Number(tVal?.billableTicketQuantity || 0) ||
-  0;
+      const tVal = tSnap.val() || {};
+      const access = tVal?.access || {};
 
-if (purchasedPdfQrQuantity <= 0) {
-  return res.status(402).json({
-    ok: false,
-    error: "PDF/QR tickets were not purchased for this digital-only invitation.",
-    code: "pdf_qr_not_purchased",
-  });
-}
+      // ✅ Owner check first
+      if (!tVal?.ownerUid || tVal.ownerUid !== authUid) {
+        return res.status(403).json({
+          ok: false,
+          error: "Not allowed",
+        });
+      }
+
+
+      // Stop host-side restart loops for both the canonical support state
+      // and older terminal error records.
+      const existingPdfState = tVal?.pdf || {};
+      const existingPublicStatus = String(
+        existingPdfState.publicStatus || ""
+      ).trim().toLowerCase();
+      const existingPdfStatus = String(
+        existingPdfState.status || ""
+      ).trim().toLowerCase();
+      const existingJobStatus = String(
+        existingPdfState.jobStatus || ""
+      ).trim().toLowerCase();
+
+      const canonicalSupportRequired =
+        existingPublicStatus === "support_required" &&
+        existingPdfState.canRetry === false;
+
+      const legacyTerminalPdfError =
+        existingPdfStatus === "error" &&
+        ["error", "incomplete"].includes(existingJobStatus);
+
+      if (canonicalSupportRequired || legacyTerminalPdfError) {
+        const supportJobId = String(
+          existingPdfState.latestJobId || "UNKNOWN"
+        ).trim() || "UNKNOWN";
+
+        let supportCode = String(
+          existingPdfState.supportCode ||
+          buildPdfSupportCode_(ticketId, supportJobId)
+        ).trim();
+
+        let publicError = String(
+          existingPdfState.publicError ||
+          buildPdfPublicFailureMessage_(supportCode)
+        ).trim();
+
+        if (!canonicalSupportRequired) {
+          try {
+            const promoted = await markPdfFailureSupportRequired_({
+              ticketId,
+              jobId: supportJobId,
+              rendererId: existingPdfState.rendererId || "gasA",
+              technicalError:
+                existingPdfState.lastError ||
+                "Existing PDF job was found in a terminal error state.",
+              ticket: tVal,
+              jobStatus: existingJobStatus || "error",
+            });
+
+            supportCode = promoted.supportCode;
+            publicError = promoted.publicError;
+          } catch (promotionError) {
+            console.error(
+              "[startPdfJobV2] legacy failure promotion failed:",
+              promotionError?.stack || String(promotionError)
+            );
+
+            await admin.database().ref(`tickets/${ticketId}/pdf`).update({
+              publicStatus: "support_required",
+              canRetry: false,
+              publicError,
+              supportCode,
+              supportContact: getPdfSupportEmail_(),
+              supportRequestedAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+          }
+        }
+
+        return res.status(409).json({
+          ok: false,
+          error: publicError,
+          publicError,
+          code: "pdf_support_required",
+          supportCode,
+        });
+      }
+
+      // ✅ PDF/QR purchase gate after owner is verified
+      const purchasedPdfQrQuantity =
+        Number(tVal?.commercial?.pdfQrQuantity || 0) ||
+        Number(tVal?.pdfQrQuantity || 0) ||
+        Number(tVal?.billableTicketQuantity || 0) ||
+        0;
+
+      if (purchasedPdfQrQuantity <= 0) {
+        return res.status(402).json({
+          ok: false,
+          error: "PDF/QR tickets were not purchased for this digital-only invitation.",
+          code: "pdf_qr_not_purchased",
+        });
+      }
 
       // ✅ Paid-only
       const paymentStatus = String(access.paymentStatus || "").toLowerCase().trim();
@@ -6443,6 +9819,14 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
     return true;
   }
 
+  const technicalError =
+    `PDF completion check failed after Drive reconciliation ` +
+    `(drive=${recon.actualCount}/${recon.expectedCount}, ` +
+    `rtdbDone=${rtdbDoneCount}/${requestedCount}, rtdbErrors=${rtdbErrorCount}).`;
+
+  const supportCode = buildPdfSupportCode_(ticketId, jobId);
+  const publicError = buildPdfPublicFailureMessage_(supportCode);
+
   await ticketPdfRef.update({
     status: "error",
     jobStatus: "incomplete",
@@ -6469,10 +9853,29 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
 
     nextRunAt: 0,
     updatedAt: now,
-    lastError:
-      `PDF completion check failed after Drive reconciliation ` +
-      `(drive=${recon.actualCount}/${recon.expectedCount}, ` +
-      `rtdbDone=${rtdbDoneCount}/${requestedCount}, rtdbErrors=${rtdbErrorCount}).`,
+
+    publicStatus: "support_required",
+    canRetry: false,
+    publicError,
+    supportCode,
+    supportContact: getPdfSupportEmail_(),
+    supportRequestedAt: now,
+
+    lastError: technicalError,
+  });
+
+  await notifyPdfGenerationFailureOnce_({
+    ticketId,
+    jobId,
+    rendererId,
+    ticket: tVal,
+    job: {
+      requestedCount,
+      errorCount: rtdbErrorCount,
+      results,
+    },
+    technicalError,
+    supportCode,
   });
 
   return false;
@@ -6808,7 +10211,18 @@ exports.runPdfJobChunkV2 = onRequestV2(
             bg2,
             hero,
           });
-           
+
+          await admin.database().ref(`tickets/${ticketId}/pdf/drive`).transaction((cur) => {
+            if (cur && cur.ticketFolderLink) return; // already stored
+            return {
+              ticketFolderId: pdfInfo.ticketFolderId || null,
+              ticketFolderLink: pdfInfo.ticketFolderLink || null,
+              shareVerified: pdfInfo?.debug?.shareVerified === true,
+              shareError: pdfInfo?.debug?.shareError || null,
+              updatedAt: admin.database.ServerValue.TIMESTAMP,
+            };
+          });
+
           //fixing the “set folder once” transaction
           // Make ticket folder link available for HostAdmin + email (set once)
           //This prevents partial Drive metadata from becoming permanent.
@@ -6832,7 +10246,7 @@ exports.runPdfJobChunkV2 = onRequestV2(
             });
           }
           //::::::::::::::::::::::::::::::::::::::::::::::::::::
-          
+
           //:::::::::store folder info in each job result row::::::::
           await jobRef.child(`results/${i}`).set({
             guestName: guestNameRaw,
@@ -6847,7 +10261,7 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
             updatedAt: Date.now(),
           });
-        //::::::::::::::::::::::::::::::::::::::::
+          //::::::::::::::::::::::::::::::::::::::::
 
           doneIncr++;
         } catch (e) {
@@ -6982,24 +10396,79 @@ exports.runPdfJobChunkV2 = onRequestV2(
       return res.status(200).json({ ok: true, cursor: end, total: guests.length, rendererId });
 
     } catch (e) {
-      console.log("[runPdfJobChunkV2] error:", e?.stack || String(e?.message || e));
+      const technicalError = String(e?.message || e);
 
-      try { await jobRef.update({ status: "error" }); } catch { }
+      console.log(
+        "[runPdfJobChunkV2] terminal error:",
+        e?.stack || technicalError
+      );
+
+      let supportState = {
+        supportCode: buildPdfSupportCode_(ticketId, jobId),
+        publicError: buildPdfPublicFailureMessage_(
+          buildPdfSupportCode_(ticketId, jobId)
+        ),
+      };
 
       try {
-        if (ticketPdfRef) {
-          await ticketPdfRef.update({
-            status: "error",
-            jobStatus: "error",
-            latestJobId: jobId,
-            rendererId,
-            updatedAt: Date.now(),
-            lastError: String(e?.message || e),
-          });
-        }
-      } catch { }
+        supportState = await markPdfFailureSupportRequired_({
+          ticketId,
+          jobId,
+          rendererId,
+          technicalError,
+          job,
+          jobStatus: "error",
+        });
+      } catch (supportError) {
+        console.error(
+          "[runPdfJobChunkV2] support escalation failed:",
+          supportError?.stack || String(supportError)
+        );
 
-      return res.status(500).json({ error: String(e?.message || e) });
+        try {
+          await jobRef.update({
+            status: "error",
+            mode: "failed",
+            nextRunAt: 0,
+            updatedAt: Date.now(),
+          });
+        } catch { }
+
+        try {
+          if (ticketPdfRef) {
+            await ticketPdfRef.update({
+              status: "error",
+              jobStatus: "error",
+              latestJobId: jobId,
+              rendererId,
+              nextRunAt: 0,
+              updatedAt: Date.now(),
+
+              publicStatus: "support_required",
+              canRetry: false,
+              publicError: supportState.publicError,
+              supportCode: supportState.supportCode,
+              supportContact: getPdfSupportEmail_(),
+              supportRequestedAt: Date.now(),
+
+              lastError: technicalError.slice(0, 4000),
+            });
+          }
+        } catch { }
+      }
+
+      // This job is now deliberately terminal and assigned to administration.
+      // HTTP 200 prevents Cloud Tasks from retrying the same configuration failure.
+      return res.status(200).json({
+        ok: false,
+        failed: true,
+        supportRequired: true,
+        code: "pdf_support_required",
+        supportCode: supportState.supportCode,
+        publicError: supportState.publicError,
+        jobId,
+        rendererId,
+      });
 
     } finally {
       try {
@@ -7197,17 +10666,17 @@ async function releasePublishEmailLock(ticketId) {
 
 
 /** Server-side resolver for template paths. */
-async function resolveTemplatePathOnServer(templateId, group) {
+function resolveTemplatePathOnServer(templateId, group) {
   const families = ["wedtmplts", "bdaytmplts", "evnttmplts", "corptmplts"];
   const groups = group ? [group] : ["mis", "usr"];
+
+  const candidates = [];
   for (const fam of families) {
     for (const grp of groups) {
-      const candidate = `public/htmltmplts/privateinvis/${fam}/coretmplts/${grp}/${templateId}.html`;
-      const [exists] = await bucket.file(candidate).exists();
-      if (exists) return candidate;
+      candidates.push(`public/htmltmplts/privateinvis/${fam}/coretmplts/${grp}/${templateId}.html`);
     }
   }
-  return null;
+  return candidates;
 }
 
 
@@ -7225,6 +10694,39 @@ exports.testSupportEmail = functionsV1
       return res.status(500).json({ error: String(err?.message || err) });
     }
   });
+
+
+async function readTemplateFromHosting_(pathLike) {
+  if (!pathLike) return null;
+
+  const clean = String(pathLike).trim().replace(/^\/+/, "");
+  const hostingPath = "/" + clean.replace(/^public\//, "");
+  const url = `${APP_ORIGIN}${hostingPath}`;
+
+  const resp = await fetch(url, { method: "GET" });
+  if (!resp.ok) return null;
+
+  return {
+    html: await resp.text(),
+    sourcePath: clean,
+    sourceKind: "hosting",
+  };
+}
+
+async function resolveTemplatePathOnServer(templateId, group) {
+  const families = ["wedtmplts", "bdaytmplts", "evnttmplts", "corptmplts"];
+  const groups = group ? [group] : ["mis", "usr"];
+
+  for (const fam of families) {
+    for (const grp of groups) {
+      const candidate = `public/htmltmplts/privateinvis/${fam}/coretmplts/${grp}/${templateId}.html`;
+      const [exists] = await bucket.file(candidate).exists();
+      if (exists) return candidate;
+    }
+  }
+  return null;
+}
+
 
 
 
@@ -7271,6 +10773,8 @@ async function mergeAndPublishHandler_(req, res) {
       debugNoScripts = false,
       group,
       sourcePath: clientPath,
+      language: requestLanguage,
+      preferredLanguage: requestPreferredLanguage,
 
       // NEW: publish email request flag from frontend
       requestPublishEmail = false,
@@ -7346,12 +10850,13 @@ async function mergeAndPublishHandler_(req, res) {
       });
     }
 
-    // 1) Prefer client-provided sourcePath if it exists
+    // 1) Prefer client-provided sourcePath from Hosting
     let sourcePath = clientPath || null;
+
     if (sourcePath) {
       const [exists] = await bucket.file(sourcePath).exists();
       if (!exists) {
-        console.warn("[mergeAndPublishV2] client sourcePath not found, falling back:", sourcePath);
+        console.warn("[mergeAndPublishV2] client sourcePath not found in Storage, falling back:", sourcePath);
         sourcePath = null;
       }
     }
@@ -7360,6 +10865,7 @@ async function mergeAndPublishHandler_(req, res) {
     if (!sourcePath) {
       sourcePath = await resolveTemplatePathOnServer(templateId, group);
     }
+
     if (!sourcePath) {
       return res.status(404).json({
         error: `Template not found for ${templateId} (group=${group || "any"})`,
@@ -7367,6 +10873,8 @@ async function mergeAndPublishHandler_(req, res) {
     }
 
     const html = await readTextFile(sourcePath);
+
+    console.log("[mergeAndPublishV2] template resolved from storage:", sourcePath);
 
     // Merge
     let merged = injectBase(html, ASSET_BASE);
@@ -7392,10 +10900,45 @@ async function mergeAndPublishHandler_(req, res) {
         console.log("[mergeAndPublishV2] no heroUrl found in RTDB for", ticketIdSafe);
       }
     }
+
     // ---------- END HERO FALLBACK ----------
+
+    // ---------- LOCALIZED TEMPLATE TEXT ----------
+    const templateTextLang = normalizeTemplateTextLang_(
+      requestLanguage ||
+      requestPreferredLanguage ||
+      tVal?.form?.language ||
+      tVal?.language ||
+      "en"
+    );
+
+    const templateTextMap = await loadTemplateTextAll_();
+
+    const localizedTemplateText = pickLocalizedTemplateText_(
+      templateTextMap,
+      templateId,
+      templateTextLang
+    );
+
+    for (const [key, value] of Object.entries(localizedTemplateText)) {
+      placeholders[`{{${key}}}`] = value;
+    }
+
+    console.log("[TemplateText] applied:", {
+      ticketId: ticketIdSafe,
+      templateId,
+      templateTextLang,
+      keys: Object.keys(localizedTemplateText),
+      hasIntro: Boolean(localizedTemplateText.tplIntroText),
+      hasClosing: Boolean(localizedTemplateText.tplClosingText),
+    });
+
+    // ---------- END LOCALIZED TEMPLATE TEXT ----------
 
     // Replace tokens
     let replacementsApplied = 0;
+
+
     for (const [token, rawVal] of Object.entries(placeholders)) {
       const safe = doNotEscape.includes(token)
         ? String(rawVal ?? "")
@@ -8381,7 +11924,7 @@ which Firebase documents for client-to-backend calls from web apps.
 */
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+
 // const logger = require("firebase-functions/logger");  //already defined
 // const admin = require("firebase-admin");  //already defined
 
@@ -8613,6 +12156,44 @@ async function getOwnerActiveEntitlement_(db, ownerUid) {
 
   return entries[0] || null;
 }
+
+
+// Used to solve possible double payment clicks for MSI-QR
+async function getOwnerPendingScannerCheckout_(db, ownerUid) {
+  const snap = await db.ref(`scannerEntitlements/${ownerUid}`).once("value");
+  if (!snap.exists()) return null;
+
+  const all = snap.val() || {};
+  const now = nowMs_();
+  const PENDING_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
+
+  const entries = Object.entries(all)
+    .map(([id, v]) => ({ id, ...(v || {}) }))
+    .filter((row) => {
+      const status = lower_(row.status || "");
+      const paymentStatus = lower_(row.paymentStatus || row?.payment?.status || "");
+      const checkoutCreatedAt =
+        Number(row?.payment?.checkoutCreatedAt || 0) ||
+        Number(row?.checkoutCreatedAt || 0) ||
+        0;
+
+      const looksPending =
+        status === "pending_payment" ||
+        paymentStatus === "pending" ||
+        paymentStatus === "checkout_created";
+
+      const stillFresh =
+        checkoutCreatedAt > 0 &&
+        (now - checkoutCreatedAt) < PENDING_WINDOW_MS;
+
+      return looksPending && stillFresh;
+    })
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+  return entries[0] || null;
+}
+
+
 
 async function countActiveDelegates_(db, ownerUid, entitlementId = "") {
   const snap = await db.ref(`scannerAssignments/${ownerUid}`).once("value");
@@ -8876,10 +12457,10 @@ async function rebuildHostScopeFromTickets_(ownerUid) {
   }
 
   console.log("[hostScope] qualifying tickets after scan:", {
-  ownerUid,
-  count: qualifying.length,
-  qualifying,
-});
+    ownerUid,
+    count: qualifying.length,
+    qualifying,
+  });
 
   if (!qualifying.length) {
 
@@ -9033,12 +12614,12 @@ async function replaceScopesOfKindForUid_(uid, nextScopesForUid = {}, kindToRepl
   };
 
   console.log("[hostScope] replaceScopesOfKindForUid_ input:", {
-  uid,
-  kindToReplace,
-  existing,
-  nextScopesForUid,
-  merged,
-});
+    uid,
+    kindToReplace,
+    existing,
+    nextScopesForUid,
+    merged,
+  });
 
   await ref.set(merged);
   return merged;
@@ -9171,49 +12752,49 @@ exports.accrueAgentSaleOnPaymentStatus = functionsV1
     if (before === "paid") return null;
 
     try {
-  const ticketSnap = await admin.database().ref(`tickets/${ticketId}`).get();
+      const ticketSnap = await admin.database().ref(`tickets/${ticketId}`).get();
 
-  if (!ticketSnap.exists()) {
-    console.warn("[paymentStatusPaid] ticket not found:", ticketId);
-    return null;
-  }
+      if (!ticketSnap.exists()) {
+        console.warn("[paymentStatusPaid] ticket not found:", ticketId);
+        return null;
+      }
 
-  let ticket = ticketSnap.val() || {};
+      let ticket = ticketSnap.val() || {};
 
-  // Backfill paid metadata for manual_review/manual RTDB confirmation.
-  await backfillPaidPaymentMetadata_(ticketId, ticket, "payment-status-trigger");
+      // Backfill paid metadata for manual_review/manual RTDB confirmation.
+      await backfillPaidPaymentMetadata_(ticketId, ticket, "payment-status-trigger");
 
-  // Reload after backfill so receipt uses the latest payment fields.
-  const freshSnap = await admin.database().ref(`tickets/${ticketId}`).get();
-  ticket = freshSnap.exists() ? freshSnap.val() || {} : ticket;
+      // Reload after backfill so receipt uses the latest payment fields.
+      const freshSnap = await admin.database().ref(`tickets/${ticketId}`).get();
+      ticket = freshSnap.exists() ? freshSnap.val() || {} : ticket;
 
-  // Agent accrual is attempted, but receipt must still be sent even for no-promo tickets.
-  const agentResult = await upsertAgentSaleFromTicket_(ticketId);
+      // Agent accrual is attempted, but receipt must still be sent even for no-promo tickets.
+      const agentResult = await upsertAgentSaleFromTicket_(ticketId);
 
-const confirmationResult = await notifyHostPaymentConfirmationOnce_({
-  ticketId,
-  ticket,
-  source: "payment-status-trigger",
-});
+      const confirmationResult = await notifyHostPaymentConfirmationOnce_({
+        ticketId,
+        ticket,
+        source: "payment-status-trigger",
+      });
 
-console.log("[paymentStatusPaid] completed:", {
-  ticketId,
-  before,
-  after,
-  agentResult,
-  confirmationResult,
-});
+      console.log("[paymentStatusPaid] completed:", {
+        ticketId,
+        before,
+        after,
+        agentResult,
+        confirmationResult,
+      });
 
-  return null;
-} catch (err) {
-  console.error("[paymentStatusPaid] failed:", {
-    ticketId,
-    before,
-    after,
-    err: err?.message || String(err),
-  });
-  return null;
-} 
+      return null;
+    } catch (err) {
+      console.error("[paymentStatusPaid] failed:", {
+        ticketId,
+        before,
+        after,
+        err: err?.message || String(err),
+      });
+      return null;
+    }
 
   });
 
@@ -9462,7 +13043,6 @@ exports.validateQrCheckin = onCall(
 
 
 
-//const { onCall, HttpsError } = require("firebase-functions/v2/https");
 
 exports.confirmQrCheckin = onCall(
   { region: "europe-west1" },
@@ -9817,13 +13397,17 @@ exports.createScannerInvite = onCall(
     }
 
     const db = admin.database();
-    const claims = request.auth.token || {};
     const callerUid = String(request.auth.uid || "").trim();
     const callerEmail = lower_(request.auth.token?.email || "");
 
     const data = request.data || {};
     const ownerUid = String(data.ownerUid || callerUid).trim();
     const inviteeEmail = lower_(data.inviteeEmail || "");
+    const preferredLanguage = normalizeEmailLanguage(
+      data.preferredLanguage ||
+      data.language ||
+      "en"
+    );
 
     if (!inviteeEmail) {
       throw new HttpsError("invalid-argument", "inviteeEmail is required.");
@@ -9857,7 +13441,12 @@ exports.createScannerInvite = onCall(
       );
     }
 
-    const pendingSnap = await db.ref("scannerInvites").orderByChild("inviteeEmail").equalTo(inviteeEmail).once("value");
+    const pendingSnap = await db
+      .ref("scannerInvites")
+      .orderByChild("inviteeEmail")
+      .equalTo(inviteeEmail)
+      .once("value");
+
     const pending = pendingSnap.val() || {};
     const now = nowMs_();
 
@@ -9882,6 +13471,7 @@ exports.createScannerInvite = onCall(
 
     const inviteRef = db.ref("scannerInvites").push();
     const inviteId = inviteRef.key;
+
     const expiresAt = Math.min(
       Number(entitlement.validTo || now + 7 * 24 * 60 * 60 * 1000),
       now + 7 * 24 * 60 * 60 * 1000
@@ -9898,7 +13488,8 @@ exports.createScannerInvite = onCall(
       validFrom: entitlement.validFrom || now,
       validTo: entitlement.validTo || null,
       createdByUid: callerUid,
-      createdByEmail: callerEmail || null
+      createdByEmail: callerEmail || null,
+      preferredLanguage
     };
 
     await inviteRef.set(payload);
@@ -9906,6 +13497,7 @@ exports.createScannerInvite = onCall(
     let emailDelivery = {
       sent: false,
       acceptUrl: buildScannerInviteAcceptUrl_(inviteId),
+      landingUrl: buildScannerInviteLandingUrl_(inviteId),
       messageId: null,
       error: null
     };
@@ -9917,12 +13509,14 @@ exports.createScannerInvite = onCall(
         ownerEmail: payload.ownerEmail,
         inviteeEmail,
         validTo: payload.validTo,
-        expiresAt
+        expiresAt,
+        preferredLanguage: payload.preferredLanguage || "en"
       });
 
       emailDelivery = {
         sent: true,
         acceptUrl: emailResult.acceptUrl,
+        landingUrl: emailResult.landingUrl,
         messageId: emailResult.messageId,
         error: null
       };
@@ -9930,7 +13524,8 @@ exports.createScannerInvite = onCall(
       await inviteRef.update({
         emailSentAt: nowMs_(),
         emailMessageId: emailResult.messageId || null,
-        acceptUrl: emailResult.acceptUrl
+        acceptUrl: emailResult.acceptUrl,
+        landingUrl: emailResult.landingUrl || null
       });
     } catch (err) {
       logger.error("createScannerInvite email send failed", {
@@ -9943,8 +13538,8 @@ exports.createScannerInvite = onCall(
       await inviteRef.update({
         emailErrorAt: nowMs_(),
         emailErrorMessage: err?.message || String(err),
-        acceptUrl: emailResult.acceptUrl,
-        landingUrl: emailResult.landingUrl || null
+        acceptUrl: emailDelivery.acceptUrl,
+        landingUrl: emailDelivery.landingUrl || null
       });
 
       emailDelivery.error = err?.message || String(err);
@@ -9962,12 +13557,10 @@ exports.createScannerInvite = onCall(
       validTo: payload.validTo,
       expiresAt,
       acceptUrl: emailDelivery.acceptUrl,
+      landingUrl: emailDelivery.landingUrl || null,
       emailSent: emailDelivery.sent,
-      emailErrorMessage: emailDelivery.error || null,
-      landingUrl: emailDelivery.landingUrl || null
+      emailErrorMessage: emailDelivery.error || null
     };
-
-
   }
 );
 
@@ -10126,7 +13719,7 @@ exports.revokeScannerDelegate = onCall(
       await clearScopesOfKindForUid_(delegateUid, "scanner");
     }
 
-   
+
 
     try {
       const remainingActiveAssignments = await countActiveAssignmentsForDelegate_(db, delegateUid);
@@ -10384,10 +13977,14 @@ async function sendRawGmailMessage_({ to, subject, text, html }) {
   const fromEmail = getScannerFromEmail_();
   const boundary = `msi_qr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+  const safeSubject = encodeMimeHeaderUtf8_(sanitizeSubject(subject));
+  const textPart = String(text || "");
+  const htmlPart = String(html || "");
+
   const rawMessage = [
     `From: "${fromName}" <${fromEmail}>`,
     `To: ${to}`,
-    `Subject: ${subject}`,
+    `Subject: ${safeSubject}`,
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
     "",
@@ -10395,16 +13992,16 @@ async function sendRawGmailMessage_({ to, subject, text, html }) {
     'Content-Type: text/plain; charset="UTF-8"',
     "Content-Transfer-Encoding: 7bit",
     "",
-    text,
+    textPart,
     "",
     `--${boundary}`,
     'Content-Type: text/html; charset="UTF-8"',
     "Content-Transfer-Encoding: 7bit",
     "",
-    html,
+    htmlPart,
     "",
     `--${boundary}--`
-  ].join("\r\n");
+  ].join("\n");
 
   const encodedMessage = toBase64UrlUtf8_(rawMessage);
 
@@ -10426,74 +14023,36 @@ async function sendScannerInviteEmail_({
   ownerEmail,
   inviteeEmail,
   validTo,
-  expiresAt
+  expiresAt,
+  preferredLanguage = "en"
 }) {
-
   const acceptUrl = buildScannerInviteAcceptUrl_(inviteId);
   const landingUrl = buildScannerInviteLandingUrl_(inviteId);
 
+  const lang = normalizeEmailLanguage(preferredLanguage || "en");
+  const localeForDates = lang === "it" ? "it-IT" : "en-GB";
+
   const validToText = validTo
-    ? new Date(Number(validTo)).toLocaleString("en-GB")
+    ? new Date(Number(validTo)).toLocaleString(localeForDates)
     : "-";
 
   const expiresAtText = expiresAt
-    ? new Date(Number(expiresAt)).toLocaleString("en-GB")
+    ? new Date(Number(expiresAt)).toLocaleString(localeForDates)
     : "-";
 
-  const subject = "MSI QR Code delegate invitation";
+  const template = getEmailTemplate("scanner_delegate_invite", lang);
 
-  const text = [
-    "You have been invited to act as an MSI QR Code scanning delegate.",
-    "",
-    `Host account: ${ownerEmail || ownerUid}`,
-    `Invite ID: ${inviteId}`,
-    `Invitation page: ${landingUrl}`,
-    `Invite expires: ${expiresAtText}`,
-    `Delegate access valid to: ${validToText}`,
-    "",
-    "Required steps:",
-    "1. If you do not yet have an MSI account, open the MIS login page and create or recover your account:",
-    "   https://www.myspecialinvitation.com/login.html",
-    "2. Sign in to MSI QR using the same email address this invitation was sent to.",
-    "3. Continue from the invitation page and accept the invite.",
-    "",
-    "If you were not expecting this invitation, ignore this email."
-  ].join("\n");
+  const vars = {
+    ownerDisplay: String(ownerEmail || ownerUid || "-"),
+    inviteId: String(inviteId || ""),
+    landingUrl: String(landingUrl || ""),
+    expiresAtText: String(expiresAtText || "-"),
+    validToText: String(validToText || "-")
+  };
 
-  const html = `
-  <div style="font-family: Arial, Helvetica, sans-serif; line-height: 1.5; color: #111;">
-    <h2>MSI QR Code delegate invitation</h2>
-    <p>You have been invited to act as an <strong>MSI QR Code</strong> scanning delegate.</p>
-
-    <p>
-      <strong>Host account:</strong> ${ownerEmail || ownerUid}<br>
-      <strong>Invite ID:</strong> ${inviteId}<br>
-      <strong>Invite expires:</strong> ${expiresAtText}<br>
-      <strong>Delegate access valid to:</strong> ${validToText}
-    </p>
-
-    <h3>Required steps</h3>
-    <ol>
-      <li>
-        If you do not yet have an MSI account, open the MIS login page first:
-        <br><a href="https://www.myspecialinvitation.com/login.html">https://www.myspecialinvitation.com/login.html</a>
-      </li>
-      <li>Sign in to MSI QR using the <strong>same email address</strong> this invitation was sent to.</li>
-      <li>Continue from the invitation page and accept the invite.</li>
-    </ol>
-
-    <p>
-      <a href="${landingUrl}" style="display:inline-block;padding:10px 16px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;">
-        Open delegate invitation
-      </a>
-    </p>
-
-    <p>If the button does not work, use this link:</p>
-    <p><a href="${landingUrl}">${landingUrl}</a></p>
-
-    <p>If you were not expecting this invitation, you can ignore this email.</p>
-  </div>
-`;
+  const subject = renderTemplate(template.subject, vars);
+  const text = renderTemplate(template.text || "", vars);
+  const html = renderTemplate(template.html || "", vars);
 
   const info = await sendRawGmailMessage_({
     to: inviteeEmail,
@@ -10508,9 +14067,6 @@ async function sendScannerInviteEmail_({
     messageId: info?.messageId || null
   };
 }
-
-
-
 
 
 
@@ -10519,95 +14075,6 @@ function buildScannerInviteAcceptUrl_(inviteId) {
   return `${base}/accept-invite.html?inviteId=${encodeURIComponent(inviteId)}`;
 }
 
-async function sendScannerInviteEmail_({
-  inviteId,
-  ownerUid,
-  ownerEmail,
-  inviteeEmail,
-  validTo,
-  expiresAt
-}) {
-
-  const acceptUrl = buildScannerInviteAcceptUrl_(inviteId);
-  const landingUrl = buildScannerInviteLandingUrl_(inviteId);
-
-  const validToText = validTo
-    ? new Date(Number(validTo)).toLocaleString("en-GB")
-    : "-";
-
-  const expiresAtText = expiresAt
-    ? new Date(Number(expiresAt)).toLocaleString("en-GB")
-    : "-";
-
-  const subject = "MSI QR Code delegate invitation";
-
-  const text = [
-    "You have been invited to act as an MSI QR Code scanning delegate.",
-    "",
-    `Host account: ${ownerEmail || ownerUid}`,
-    `Invite ID: ${inviteId}`,
-    `Invitation page: ${landingUrl}`,
-    `Invite expires: ${expiresAtText}`,
-    `Delegate access valid to: ${validToText}`,
-    "",
-    "Required steps:",
-    "1. If you do not yet have an MSI account, open the MIS login page and create or recover your account:",
-    "   https://www.myspecialinvitation.com/login.html",
-    "2. Sign in to MSI QR using the same email address this invitation was sent to.",
-    "3. Continue from the invitation page and accept the invite.",
-    "",
-    "If you were not expecting this invitation, ignore this email."
-  ].join("\n");
-
-  const html = `
-  <div style="font-family: Arial, Helvetica, sans-serif; line-height: 1.5; color: #111;">
-    <h2>MSI QR Code delegate invitation</h2>
-    <p>You have been invited to act as an <strong>MSI QR Code</strong> scanning delegate.</p>
-
-    <p>
-      <strong>Host account:</strong> ${ownerEmail || ownerUid}<br>
-      <strong>Invite ID:</strong> ${inviteId}<br>
-      <strong>Invite expires:</strong> ${expiresAtText}<br>
-      <strong>Delegate access valid to:</strong> ${validToText}
-    </p>
-
-    <h3>Required steps</h3>
-    <ol>
-      <li>
-        If you do not yet have an MSI account, open the MIS login page first:
-        <br><a href="https://www.myspecialinvitation.com/login.html">https://www.myspecialinvitation.com/login.html</a>
-      </li>
-      <li>Sign in to MSI QR using the <strong>same email address</strong> this invitation was sent to.</li>
-      <li>Continue from the invitation page and accept the invite.</li>
-    </ol>
-
-    <p>
-      <a href="${landingUrl}" style="display:inline-block;padding:10px 16px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;">
-        Open delegate invitation
-      </a>
-    </p>
-
-    <p>If the button does not work, use this link:</p>
-    <p><a href="${landingUrl}">${landingUrl}</a></p>
-
-    <p>If you were not expecting this invitation, you can ignore this email.</p>
-  </div>
-`;
-
-  const info = await sendRawGmailMessage_({
-    to: inviteeEmail,
-    subject,
-    text,
-    html
-  });
-
-  return {
-    acceptUrl,
-    landingUrl,
-    messageId: info?.messageId || null
-  };
-
-}
 
 
 exports.getScannerInvitePublic = onCall(

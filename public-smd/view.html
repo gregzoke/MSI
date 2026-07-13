@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Save My Date</title>
+  <link rel="stylesheet" href="/css/savemysidate.css" />
+</head>
+<body>
+  <main class="smd-page">
+    <section class="smd-card">
+      <h1>Save My Date</h1>
+      <p id="smdPublicStatus" class="smd-muted">Loading...</p>
+
+      <iframe
+        id="smdPublicPreviewFrame"
+        title="Save My Date preview"
+        class="smd-preview-frame"
+      ></iframe>
+    </section>
+
+    <section id="smdPublicResponseSection" class="smd-card" hidden>
+      <h2>Can you make it?</h2>
+
+      <form id="smdPublicResponseForm">
+        <label for="smdResponderName">Your name</label>
+        <input
+          id="smdResponderName"
+          name="name"
+          type="text"
+          maxlength="120"
+          required
+        />
+
+        <label for="smdResponderEmail">Your email</label>
+        <input
+          id="smdResponderEmail"
+          name="email"
+          type="email"
+          maxlength="180"
+          placeholder="Optional"
+        />
+
+        <fieldset class="smd-fieldset">
+          <legend>Your answer</legend>
+
+          <label>
+            <input type="radio" name="answer" value="yes" required />
+            Yes
+          </label>
+
+          <label>
+            <input type="radio" name="answer" value="no" required />
+            No
+          </label>
+
+          <label>
+            <input type="radio" name="answer" value="maybe" required />
+            Maybe
+          </label>
+        </fieldset>
+
+        <label for="smdResponderNote">Note</label>
+        <textarea
+          id="smdResponderNote"
+          name="note"
+          maxlength="500"
+          rows="4"
+          placeholder="Optional"
+        ></textarea>
+
+        <label class="smd-consent-row">
+          <input
+            id="smdTermsAccepted"
+            name="termsAccepted"
+            type="checkbox"
+            required
+          />
+          <span>
+            I agree to the
+            <a href="/terms.html" target="_blank" rel="noopener">Terms & Conditions</a>
+            and
+            <a href="/privacy.html" target="_blank" rel="noopener">Privacy Notice</a>.
+          </span>
+        </label>
+
+        <p id="smdPublicResponseStatus" class="smd-muted"></p>
+
+        <button type="submit">
+          Submit response
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="/modules/smd-public-view.js"></script>
+</body>
+</html>

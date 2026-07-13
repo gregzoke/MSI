@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <title>Save My Date</title>
+
+  <link rel="stylesheet" href="/css/savemysidate.css" />
+</head>
+<body>
+  <header class="smd-header">
+    <div>
+      <h1>Save My Date</h1>
+      <p>Simple one-page save-the-date download.</p>
+    </div>
+
+    <button id="smdLogoutBtn" type="button" class="smd-secondary-btn">
+      Logout
+    </button>
+  </header>
+
+  <main class="smd-page">
+    <section class="smd-card">
+      <h2>Create your Save My Date</h2>
+
+      <form id="smdForm" class="smd-form">
+
+       <label for="smdCategory">Category</label>
+<select id="smdCategory" required>
+  <option value="">Select category</option>
+  <option value="private">Private</option>
+  <option value="corporate">Corporate</option>
+</select>
+
+<input id="smdSelectedTemplateId" type="hidden" />
+
+<section class="smd-template-section">
+  <h3>Choose a template</h3>
+  <p id="smdTemplateStatus" class="smd-muted">Select a category to show templates.</p>
+  <p id="smdSelectedTemplateLabel" class="smd-selected-template-label">No template selected.</p>
+
+  <div id="smdTemplateGallery" class="smd-template-gallery"></div>
+</section>
+
+<label for="smdHostName">Host Name</label>
+
+
+        <input id="smdHostName" type="text" maxlength="100" required />
+
+        <label for="smdEventReason">Event / Reason</label>
+        <input
+          id="smdEventReason"
+          name="eventReason"
+          type="text"
+          maxlength="120"
+          placeholder="e.g. Wedding, Birthday Party, Graduation, Product Launch"
+        />
+
+        <label for="smdDate">Date</label>
+        <input id="smdDate" type="date" required />
+
+        <label for="smdCity">City</label>
+        <input id="smdCity" type="text" maxlength="80" required />
+
+        <label for="smdCountry">Country</label>
+        <input id="smdCountry" type="text" maxlength="80" required />
+
+        <div class="smd-fixed-label">
+          Formal Invitation to follow.
+        </div>
+
+        <button type="submit">
+          Continue
+        </button>
+      </form>
+    </section>
+
+<section class="smd-card smd-preview-card">
+  <h2>Preview</h2>
+  <p id="smdPreviewStatus" class="smd-muted">
+    Select a template to preview.
+  </p>
+
+  <div class="smd-preview-frame-wrap">
+    <iframe
+      id="smdPreviewFrame"
+      class="smd-preview-frame"
+      title="Save My Date Preview"
+      sandbox=""
+    ></iframe>
+  </div>
+
+  <pre id="smdDebugOutput" class="smd-debug"></pre>
+</section>
+
+<section id="smdPaymentStep" class="smd-card" hidden>
+  <h2>Review and pay</h2>
+
+  <p class="smd-muted">
+    Your Save My Date order has been created. Please review the details before payment.
+  </p>
+
+  <div class="smd-summary">
+    <p>
+      <strong>Order ID:</strong>
+      <span id="smdCreatedOrderId">-</span>
+    </p>
+
+    <p>
+      <strong>Template:</strong>
+      <span id="smdCreatedTemplateLabel">-</span>
+    </p>
+
+    <p>
+      <strong>Host Name:</strong>
+      <span id="smdCreatedHostName">-</span>
+    </p>
+
+    <p>
+      <strong>Event / Reason:</strong>
+      <span id="smdCreatedEventReason">-</span>
+    </p>
+
+    <p>
+      <strong>Date:</strong>
+      <span id="smdCreatedDate">-</span>
+    </p>
+
+    <p>
+      <strong>Location:</strong>
+      <span id="smdCreatedLocation">-</span>
+    </p>
+
+    <p>
+      <strong>Amount:</strong>
+      <span id="smdCreatedAmount">-</span>
+    </p>
+  </div>
+
+  <p id="smdPaymentStatus" class="smd-muted"></p>
+
+  <button id="smdPayNowBtn" type="button">
+    Proceed to Payment
+  </button>
+</section>
+
+  </main>
+
+  <script type="module" src="/modules/smd-form.js"></script>
+</body>
+</html>

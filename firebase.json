@@ -1,0 +1,302 @@
+{
+  "hosting": [
+    {
+      "target": "app",
+      "public": "public",
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "/",
+          "destination": "/homePage.html"
+        },
+        {
+          "source": "/index.html",
+          "destination": "/homePage.html"
+        },
+        {
+          "source": "/modules/**",
+          "destination": "/modules/$1"
+        },
+        {
+          "source": "/LocFtns/**",
+          "destination": "/LocFtns/$1"
+        },
+        {
+          "source": "/dist/**",
+          "destination": "/dist/$1"
+        },
+        {
+          "source": "/templates/**",
+          "destination": "/templates/$1"
+        },
+        {
+          "source": "/login.html",
+          "destination": "/login.html"
+        },
+        {
+          "source": "/people.html",
+          "destination": "/people.html"
+        },
+        {
+          "source": "/corporateInvitation.html",
+          "destination": "/corporateInvitation.html"
+        },
+        {
+          "source": "/privateInvitation-2.html",
+          "destination": "/privateInvitation-2.html"
+        },
+        {
+          "source": "/**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "/templates/template-picker.html",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "source": "**/*.js",
+          "headers": [
+            {
+              "key": "Content-Security-Policy",
+              "value": "default-src 'self'; script-src 'self' https://www.gstatic.com https://www.google.com; frame-src https://www.google.com"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            },
+            {
+              "key": "Access-Control-Allow-Origin",
+              "value": "*"
+            },
+            {
+              "key": "Access-Control-Allow-Methods",
+              "value": "GET"
+            }
+          ]
+        },
+        {
+          "source": "**/*.css",
+          "headers": [
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "target": "savemysidate",
+      "public": "public-smd",
+      "cleanUrls": true,
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "/",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/login.html",
+          "destination": "/login.html"
+        },
+        {
+          "source": "/success.html",
+          "destination": "/success.html"
+        },
+        {
+          "source": "/download.html",
+          "destination": "/download.html"
+        },
+        {
+          "source": "/dashboard.html",
+          "destination": "/dashboard.html"
+        },
+        {
+          "source": "/modules/**",
+          "destination": "/modules/$1"
+        },
+        {
+          "source": "/databases/**",
+          "destination": "/databases/$1"
+        },
+        {
+          "source": "/templates/**",
+          "destination": "/templates/$1"
+        },
+        {
+          "source": "/TpltImages/**",
+          "destination": "/TpltImages/$1"
+        },
+        {
+          "source": "/**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(js|css|html|json)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(png|jpg|jpeg|webp|svg)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=3600"
+            }
+          ]
+        }
+      ]
+    },
+
+    {
+      "target": "savemysidate-dev",
+      "public": "public-smd",
+      "cleanUrls": true,
+      "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+      "rewrites": [
+        {
+          "source": "/",
+          "destination": "/index.html"
+        },
+        {
+          "source": "/login.html",
+          "destination": "/login.html"
+        },
+        {
+          "source": "/success.html",
+          "destination": "/success.html"
+        },
+        {
+          "source": "/view.html",
+          "destination": "/view.html"
+        },
+        {
+          "source": "/terms.html",
+          "destination": "/terms.html"
+        },
+        {
+          "source": "/privacy.html",
+          "destination": "/privacy.html"
+        },
+        {
+          "source": "/download.html",
+          "destination": "/download.html"
+        },
+        {
+          "source": "/dashboard.html",
+          "destination": "/dashboard.html"
+        },
+        {
+          "source": "/modules/**",
+          "destination": "/modules/$1"
+        },
+        {
+          "source": "/databases/**",
+          "destination": "/databases/$1"
+        },
+        {
+          "source": "/templates/**",
+          "destination": "/templates/$1"
+        },
+        {
+          "source": "/TpltImages/**",
+          "destination": "/TpltImages/$1"
+        },
+        {
+          "source": "/**",
+          "destination": "/index.html"
+        }
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(js|css|html|json)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "source": "**/*.@(png|jpg|jpeg|webp|svg)",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "public, max-age=3600"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "storage": {
+    "rules": "storage.rules"
+  },
+  "functions": {
+    "source": "functions"
+  },
+  "emulators": {
+    "hosting": {
+      "port": 5002
+    },
+    "auth": {
+      "port": 9099
+    },
+    "storage": {
+      "port": 9199
+    },
+    "functions": {
+      "port": 5001
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
+    "singleProjectMode": true
+  }
+}

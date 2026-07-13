@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Payment Received - Save My Date</title>
+  <link rel="stylesheet" href="/css/savemysidate.css" />
+</head>
+<body>
+  <main class="smd-page">
+    <section class="smd-card">
+      <h1>Payment received</h1>
+
+      <p class="smd-muted">
+        Thank you. Your Save My Date payment was completed successfully.
+      </p>
+
+      <div class="smd-summary">
+        <p>
+          <strong>Order ID:</strong>
+          <span id="smdSuccessOrderId">-</span>
+        </p>
+
+        <p>
+          <strong>Payment status:</strong>
+          <span id="smdPaymentStatus">Checking...</span>
+        </p>
+      </div>
+    </section>
+
+    <section id="smdShareSection" class="smd-card" hidden>
+      <h2>Share your Save My Date</h2>
+
+      <p class="smd-muted">
+        Send this link to guests so they can view your Save My Date and respond.
+      </p>
+
+      <input
+        id="smdPublicShareUrl"
+        type="text"
+        readonly
+      />
+
+      <button id="smdCopyShareLinkBtn" type="button">
+        Copy share link
+      </button>
+    </section>
+
+    <section id="smdResponseSummarySection" class="smd-card" hidden>
+      <h2>Responses</h2>
+
+      <div class="smd-summary">
+        <p><strong>Yes:</strong> <span id="smdSummaryYes">0</span></p>
+        <p><strong>No:</strong> <span id="smdSummaryNo">0</span></p>
+        <p><strong>Maybe:</strong> <span id="smdSummaryMaybe">0</span></p>
+        <p><strong>Total:</strong> <span id="smdSummaryTotal">0</span></p>
+      </div>
+
+      <div id="smdLatestResponses"></div>
+    </section>
+
+    <section class="smd-card">
+      <p>
+        <a href="/index.html">Create another Save My Date</a>
+      </p>
+    </section>
+  </main>
+
+  <script type="module" src="/modules/smd-success.js"></script>
+</body>
+</html>

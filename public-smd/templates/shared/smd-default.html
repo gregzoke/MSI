@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Save My Date</title>
+
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        font-family: Arial, sans-serif;
+        color: #172033;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+        padding: 28px;
+        background: transparent;
+      }
+
+      .smd-template-page {
+        width: min(720px, 100%);
+        min-height: 920px;
+        display: grid;
+        place-items: center;
+        padding: 52px 38px;
+        border-radius: 28px;
+        text-align: center;
+        overflow: hidden;
+        position: relative;
+        box-shadow: 0 24px 80px rgba(15, 23, 42, 0.16);
+
+        background-image: url("{{backgroundImageUrl}}");
+        background-size: cover;
+        background-position: center center;
+        background-repeat: no-repeat;
+      }
+
+      .smd-template-page::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        pointer-events: none;
+        background-image: url("{{brandOverlayUrl}}");
+        background-size: 100% 100%;
+        background-position: center center;
+        background-repeat: no-repeat;
+        opacity: 0.65;
+      }
+
+      .smd-template-content {
+        width: min(560px, 100%);
+        padding: 42px 30px;
+        border-radius: 26px;
+        background: rgba(255, 255, 255, 0.76);
+        border: 1px solid rgba(255, 255, 255, 0.65);
+        backdrop-filter: blur(4px);
+        position: relative;
+        z-index: 2;
+      }
+
+      .eyebrow {
+        text-transform: uppercase;
+        letter-spacing: 0.18em;
+        font-size: 13px;
+        font-weight: 700;
+        margin-bottom: 20px;
+        color: #1d4ed8;
+      }
+
+      h1 {
+        font-size: clamp(42px, 8vw, 76px);
+        line-height: 1;
+        margin: 0 0 18px;
+        color: #0f172a;
+      }
+
+      .event-reason {
+        font-size: clamp(22px, 4vw, 36px);
+        font-weight: 700;
+        margin: 0 0 22px;
+        color: #1e3a8a;
+      }
+
+      .date {
+        font-size: clamp(24px, 4vw, 38px);
+        font-weight: 700;
+        margin: 0 0 16px;
+        color: #0f172a;
+      }
+
+      .location {
+        font-size: clamp(19px, 3vw, 28px);
+        margin: 0 0 36px;
+        color: #334155;
+      }
+
+      .follow {
+        display: inline-block;
+        padding: 14px 22px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.88);
+        color: #1e3a8a;
+        font-weight: 700;
+        font-size: 18px;
+        border: 1px solid rgba(37, 99, 235, 0.22);
+      }
+    </style>
+  </head>
+
+  <!--
+  This file does not need to define the background image. Your smd-preview.js 
+  injects the selected backgroundPath and optional brandOverlayPath.
+  -->
+
+  <body>
+    <main class="smd-template-page">
+      <section class="smd-template-content">
+        <div class="eyebrow">Save My Date</div>
+
+        <h1>{{hostName}}</h1>
+
+        <p class="event-reason">{{eventReason}}</p>
+
+        <p class="date">{{eventDate}}</p>
+
+        <p class="location">{{cityCountry}}</p>
+
+        <p class="follow">{{fixedLabel}}</p>
+      </section>
+    </main>
+  </body>
+</html>
