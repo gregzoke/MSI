@@ -98,10 +98,17 @@ const SMD_TRANSLATIONS = {
     copyShareLink: "Copy share link",
     copied: "Copied",
 
+    
+
     responses: "Responses",
     total: "Total",
     name: "Name",
     email: "Email",
+
+    yes: "Yes",
+    no: "No",
+    maybe: "Maybe",
+
     response: "Response",
     note: "Note",
     submittedAt: "Date",
@@ -222,6 +229,10 @@ const SMD_TRANSLATIONS = {
     copyShareLink: "Copia link di condivisione",
     copied: "Copiato",
 
+    yes: "Sì",
+    no: "No",
+    maybe: "Forse",
+
     responses: "Risposte",
     total: "Totale",
     name: "Nome",
@@ -273,10 +284,136 @@ const SMD_TRANSLATIONS = {
     privacyHeading: "Informativa sulla privacy",
     privacyPara1: "Quando invii una risposta a Save My Date, possiamo raccogliere il tuo nome, indirizzo email, risposta di partecipazione, nota facoltativa, ora di invio e user-agent del browser.",
     privacyPara2: "La tua risposta viene resa disponibile all’organizzatore che ha condiviso con te il link Save My Date. Utilizziamo queste informazioni per fornire il servizio di raccolta risposte Save My Date.",
-    privacyPara3: "Questa pagina è una versione iniziale e dovrebbe essere sostituita con un testo definitivo sulla privacy revisionato da un legale prima del lancio pubblico."
+        privacyPara3: "Questa pagina è una versione iniziale e dovrebbe essere sostituita con un testo definitivo sulla privacy revisionato da un legale prima del lancio pubblico."
+  },
+
+  fr: {
+    languageLabel: "Langue",
+
+    saveMyDate: "Save My Date",
+    saveMyDateIntro: "Une page simple en ligne pour annoncer la date de votre événement.",
+    logout: "Déconnexion",
+
+    createYourSaveMyDate: "Créer votre Save My Date",
+    category: "Catégorie",
+    selectCategory: "Sélectionner une catégorie",
+    private: "Privé",
+    corporate: "Entreprise",
+
+    chooseTemplate: "Choisir un modèle",
+    selectCategoryToShowTemplates: "Sélectionnez une catégorie pour afficher les modèles.",
+    noTemplateSelected: "Aucun modèle sélectionné.",
+
+    hostName: "Nom de l’organisateur",
+    eventReason: "Événement / Motif",
+    eventReasonPlaceholder: "ex. Mariage, Anniversaire, Remise de diplôme, Lancement de produit",
+    date: "Date",
+    city: "Ville",
+    country: "Pays",
+    formalInvitationToFollow: "Une invitation officielle suivra.",
+
+    continue: "Continuer",
+    creatingOrder: "Création de la commande...",
+
+    preview: "Aperçu",
+    selectTemplateToPreview: "Sélectionnez un modèle pour voir l’aperçu.",
+    saveMyDatePreview: "Aperçu Save My Date",
+    previewingTemplate: "Aperçu de {template}",
+    selectTemplateFallbackPreview: "Sélectionnez un modèle pour voir l’aperçu. Un aperçu de secours est affiché pour le moment.",
+
+    reviewAndPay: "Vérifier et payer",
+    reviewBeforePayment: "Votre commande Save My Date a été créée. Veuillez vérifier les détails avant le paiement.",
+    orderId: "ID de commande",
+    template: "Modèle",
+    location: "Lieu",
+    amount: "Montant",
+    proceedToPayment: "Procéder au paiement",
+    proceedToPaymentTitle: "Procéder au paiement",
+
+    orderCreatedPaymentNotStarted: "Commande créée. Le paiement n’a pas encore commencé.",
+    noOrderReadyForPayment: "Aucune commande Save My Date n’est prête pour le paiement.",
+    openingCheckout: "Ouverture du paiement...",
+    openingSecureStripeCheckout: "Ouverture du paiement sécurisé Stripe...",
+    checkoutUrlMissing: "L’URL de paiement n’a pas été retournée.",
+    couldNotOpenCheckout: "Impossible d’ouvrir le paiement.",
+    orderCreatedNoOrderId: "La commande a été créée, mais aucun ID de commande n’a été retourné.",
+    orderCreationFailed: "Échec de la création de la commande",
+
+    userMustClickProceedToPayment: "L’utilisateur doit cliquer sur Procéder au paiement.",
+
+    // Success / host dashboard page
+    paymentReceivedTitle: "Paiement reçu - Save My Date",
+    paymentReceived: "Paiement reçu",
+    paymentReceivedThanks: "Merci. Le paiement de votre Save My Date a été effectué avec succès.",
+    checking: "Vérification...",
+    missingOrderId: "ID de commande manquant.",
+    loadingOrder: "Chargement de la commande...",
+    unknown: "inconnu",
+    couldNotLoadOrder: "Impossible de charger la commande.",
+
+    shareYourSaveMyDate: "Partager votre Save My Date",
+    shareLinkInstructions: "Envoyez ce lien aux invités afin qu’ils puissent voir votre Save My Date et répondre.",
+    copyShareLink: "Copier le lien de partage",
+    copied: "Copié",
+
+    yes: "Oui",
+    no: "Non",
+    maybe: "Peut-être",
+
+    responses: "Réponses",
+    total: "Total",
+    name: "Nom",
+    email: "Email",
+    response: "Réponse",
+    note: "Note",
+    submittedAt: "Date",
+    noResponsesYet: "Aucune réponse pour le moment.",
+    guest: "Invité",
+
+    createAnotherSaveMyDate: "Créer un autre Save My Date",
+
+    // Public guest response page
+    saveMyDatePreviewTitle: "Aperçu Save My Date",
+    loadingSaveMyDate: "Chargement de Save My Date...",
+    invalidSaveMyDateLink: "Lien Save My Date invalide.",
+    couldNotLoadSaveMyDate: "Impossible de charger cette page Save My Date.",
+
+    canYouMakeIt: "Pouvez-vous venir ?",
+    yourName: "Votre nom",
+    yourEmail: "Votre email",
+    optional: "Facultatif",
+    yourAnswer: "Votre réponse",
+    yourNote: "Note",
+    iAgreeToThe: "J’accepte les",
+    termsAndConditions: "Conditions générales",
+    and: "et",
+    privacyNotice: "Avis de confidentialité",
+    submitResponse: "Envoyer la réponse",
+    submitting: "Envoi...",
+    submittingYourResponse: "Envoi de votre réponse...",
+    responseSubmitted: "Merci. Votre réponse a été envoyée.",
+    couldNotSubmitResponse: "Impossible d’envoyer la réponse.",
+
+    dateFallback: "Date",
+    hostNameFallback: "Nom de l’organisateur",
+    eventReasonFallback: "Événement / Motif",
+
+    // Terms page
+    termsTitle: "Conditions générales - Save My Date",
+    termsHeading: "Conditions générales",
+    lastUpdated: "Dernière mise à jour : 30 juin 2026",
+    termsPara1: "Save My Date permet aux organisateurs de créer et de partager des annonces de date en ligne. Les invités peuvent envoyer des réponses de disponibilité telles que Oui, Non ou Peut-être.",
+    termsPara2: "En envoyant une réponse, vous confirmez que les informations fournies sont exactes au mieux de vos connaissances et peuvent être partagées avec l’organisateur de la page Save My Date.",
+    termsPara3: "Cette page est une version initiale et doit être remplacée par des conditions définitives relues par un juriste avant le lancement public.",
+
+    // Privacy page
+    privacyTitle: "Avis de confidentialité - Save My Date",
+    privacyHeading: "Avis de confidentialité",
+    privacyPara1: "Lorsque vous envoyez une réponse à Save My Date, nous pouvons collecter votre nom, votre adresse email, votre réponse de présence, une note facultative, l’heure d’envoi et l’agent utilisateur de votre navigateur.",
+    privacyPara2: "Votre réponse est mise à la disposition de l’organisateur qui a partagé avec vous le lien Save My Date. Nous utilisons ces informations pour fournir le service de collecte des réponses Save My Date.",
+    privacyPara3: "Cette page est une version initiale et doit être remplacée par un texte de confidentialité définitif relu par un juriste avant le lancement public."
   }
 };
-
 function normalizeLang_(value) {
   const raw = String(value || "").trim().toLowerCase();
   const short = raw.split("-")[0];
