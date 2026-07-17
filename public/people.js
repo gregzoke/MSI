@@ -4,7 +4,7 @@ console.log("🚀 people.js loaded");
 console.log("[DIAG] people origin:", location.origin);
 console.log("[DIAG] referrer:", document.referrer);
 console.log("[DIAG] login_origin flag:", localStorage.getItem("msi_login_origin"));
-console.log("[MSI] people.js VERSION = 2026-05-04-pricing-edit-stable");
+console.log("[MSI] people.js VERSION = 2026-06-consistent-section-display-v1");
 
 
 
@@ -13,7 +13,8 @@ import { loadTemplateByCurrentSelection, restoreFormData, unlockFormSection, tog
 import { getAuth, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence, getRedirectResult, connectAuthEmulator, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import { storage, appCheck, app } from "./modules/firebase-init.js"; // 2 dots because location is 2 folders up.
 import { restoreFormSectionFromSession } from "/modules/form-save-restore.js";
-import { highlightField, setupRadioLogic, populateAllDropdowns, setupCountryCityChaining, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
+//import { highlightField, setupRadioLogic, populateAllDropdowns, setupCountryCityChaining, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
+import { highlightField, setupRadioLogic, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
 import { validateImageUpload } from "./modules/file-validation-utils.js";
 import { bindGuestFormBehavior } from "./modules/guest-form-utils.js";
 import { addNextEventRow, removeEventRow } from "./modules/event-row-controller.js";
@@ -164,7 +165,7 @@ const PRIVATE_PICKER_MAP = {
   // dropdown value -> canonical TemplateMap-All typeKey (keep your existing hidden input IDs)
   Prvtprty: { categoryKey: "private", typeKey: "privateparty", section: "privateparty", targetFieldId: "prvtprtyselectedTemplateInput" },
   Clbprty: { categoryKey: "private", typeKey: "clubparty", section: "clubparty", targetFieldId: "clbprtyselectedTemplateInput" },
-  Anivsry: { categoryKey: "private", typeKey: "anniversary", section: "anniversary", targetFieldId: "anivsryselectedTemplateInput" },
+  Anivsry: { categoryKey: "private", typeKey: "anniversary", section: "privateanniversary", targetFieldId: "anivsryselectedTemplateInput" },
 
   Christ: { categoryKey: "private", typeKey: "christian", section: "christian", targetFieldId: "christselectedTemplateInput" },
   Muslim: { categoryKey: "private", typeKey: "muslim", section: "muslim", targetFieldId: "muslimselectedTemplateInput" },
@@ -181,7 +182,7 @@ const CORPORATE_PICKER_MAP = {
   Evnt: { categoryKey: "corporate", typeKey: "event", section: "event", targetFieldId: "ceventselectedTemplateInput" },
   Cnvtn: { categoryKey: "corporate", typeKey: "convention", section: "convention", targetFieldId: "ccnvtnselectedTemplateInput" },
   Ingurtn: { categoryKey: "corporate", typeKey: "inauguration", section: "inauguration", targetFieldId: "cingrnselectedTemplateInput" }, // note: hidden input id in HTML is cingrn...
-  Anivsry: { categoryKey: "corporate", typeKey: "anniversary", section: "anniversary", targetFieldId: "canniselectedTemplateInput" },
+  Anivsry: { categoryKey: "corporate", typeKey: "anniversary", section: "corporateanniversary", targetFieldId: "canniselectedTemplateInput" },
   Yrendprty: { categoryKey: "corporate", typeKey: "yearendparty", section: "yearendparty", targetFieldId: "cyendselectedTemplateInput" },
   Sminr: { categoryKey: "corporate", typeKey: "seminar", section: "seminar", targetFieldId: "csmnrselectedTemplateInput" },
   Othrs: { categoryKey: "corporate", typeKey: "others", section: "others", targetFieldId: "cothrselectedTemplateInput" },
@@ -265,6 +266,382 @@ function getFnBase() {
     h.endsWith("myspecialinvitation-dev.firebaseapp.com")) return DEV;
   return PROD;
 }
+
+
+//This ensures that when translation is add, it
+// will save the selected value as msiSelectedLanguage, 
+// and overrides automatic language detection.
+function getCurrentInvitationLanguage_() {
+  const allowed = new Set([
+    "en", "it", "fr", "es", "de", "ja", "ru", "sw", "zh", "ar", "he"
+  ]);
+
+  const normalize = (value) => {
+    const lang = String(value || "")
+      .split("-")[0]
+      .toLowerCase()
+      .trim();
+
+    return allowed.has(lang) ? lang : "";
+  };
+
+  /*
+   * Priority rule:
+   * 1. MSI explicit user selection
+   * 2. i18next persisted language
+   * 3. current i18next runtime language
+   * 4. <html lang="">
+   * 5. browser language
+   * 6. English fallback
+   */
+  const candidates = [
+    localStorage.getItem("msiSelectedLanguage"),
+    localStorage.getItem("i18nextLng"),
+    window.i18next?.language,
+    document.documentElement.lang,
+    navigator.language,
+    "en"
+  ];
+
+  for (const raw of candidates) {
+    const lang = normalize(raw);
+    if (lang) return lang;
+  }
+
+  return "en";
+}
+
+/** ::::::::::::::::visible/open-event validator
+So we need one common rule before summary and before final Save Draft:
+Before reading events, synchronize Event 2/Event 3 state:
+hidden/removed = disabled + excluded
+shown/re-added = enabled + included
+ 
+ */
+
+function getMsiEventBlock_(eventNumber) {
+  const n = Number(eventNumber);
+  const blockId = n === 1 ? "event1BlockWed2" : `event${n}BlockWed`;
+  return document.getElementById(blockId);
+}
+
+function getMsiEventFieldIds_(eventNumber) {
+  const n = Number(eventNumber);
+
+  return [
+    `tpy${n}Evt`,
+    `tpy${n}Dt`,
+    `tpy${n}Tm`,
+    `tpy${n}Ctry`,
+    `tpy${n}Cty`,
+    `tpy${n}Adrs`,
+    `tpy${n}Cmnt`
+  ];
+}
+
+function getMsiTrimmedValue_(id) {
+  return String(document.getElementById(id)?.value || "").trim();
+}
+
+function setMsiEventBlockControlsDisabled_(block, disabled) {
+  if (!block) return;
+
+  block.querySelectorAll("input, select, textarea").forEach((el) => {
+    el.disabled = disabled;
+  });
+}
+
+function msiEventBlockHasAnyValue_(eventNumber) {
+  return getMsiEventFieldIds_(eventNumber).some((id) => {
+    return !!getMsiTrimmedValue_(id);
+  });
+}
+
+function isMsiEventBlockManuallyHidden_(block) {
+  if (!block) return true;
+
+  return (
+    block.classList.contains("msi-event-manually-hidden") ||
+    block.dataset.msiHiddenEvent === "1" ||
+    block.getAttribute("aria-hidden") === "true"
+  );
+}
+
+function isMsiEventBlockActuallyVisible_(block) {
+  if (!block) return false;
+  if (block.hidden) return false;
+
+  const style = window.getComputedStyle(block);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+
+  return true;
+}
+
+function syncMsiEventBlockBeforeRead_(eventNumber) {
+  const n = Number(eventNumber);
+  const block = getMsiEventBlock_(n);
+
+  if (!block) return false;
+
+  // Event 1 is mandatory and must always be readable.
+  if (n === 1) {
+    block.classList.remove("msi-event-manually-hidden");
+    block.dataset.msiHiddenEvent = "0";
+    block.removeAttribute("aria-hidden");
+    setMsiEventBlockControlsDisabled_(block, false);
+    return true;
+  }
+
+  const manuallyHidden = isMsiEventBlockManuallyHidden_(block);
+  const hasAnyValue = msiEventBlockHasAnyValue_(n);
+  const actuallyVisible = isMsiEventBlockActuallyVisible_(block);
+
+  // Removed/hidden optional event stays excluded.
+  if (manuallyHidden && !hasAnyValue) {
+    setMsiEventBlockControlsDisabled_(block, true);
+    return false;
+  }
+
+  // Important correction:
+  // If the user goes back from the modal, adds Event 2/Event 3,
+  // and fills anything, treat that event as open again.
+  if (hasAnyValue || actuallyVisible) {
+    block.classList.remove("msi-event-manually-hidden");
+    block.dataset.msiHiddenEvent = "0";
+    block.removeAttribute("aria-hidden");
+    block.style.removeProperty("display");
+    setMsiEventBlockControlsDisabled_(block, false);
+    return true;
+  }
+
+  setMsiEventBlockControlsDisabled_(block, true);
+  return false;
+}
+
+function syncMsiOptionalEventBlocksBeforeRead_() {
+  syncMsiEventBlockBeforeRead_(1);
+  syncMsiEventBlockBeforeRead_(2);
+  syncMsiEventBlockBeforeRead_(3);
+}
+
+function isMsiEventBlockOpen_(eventNumber) {
+  return syncMsiEventBlockBeforeRead_(eventNumber);
+}
+
+function validateMsiOpenEventFields_() {
+  syncMsiOptionalEventBlocksBeforeRead_();
+
+  const missing = [];
+
+  const eventDefs = [
+    {
+      number: 1,
+      required: true,
+      fields: [
+        ["tpy1Evt", "Event 1 type"],
+        ["tpy1Dt", "Event 1 date"],
+        ["tpy1Tm", "Event 1 time"],
+        ["tpy1Ctry", "Event 1 country"],
+        ["tpy1Cty", "Event 1 city"],
+        ["tpy1Adrs", "Event 1 address"]
+      ]
+    },
+    {
+      number: 2,
+      required: false,
+      fields: [
+        ["tpy2Evt", "Event 2 type"],
+        ["tpy2Dt", "Event 2 date"],
+        ["tpy2Tm", "Event 2 time"],
+        ["tpy2Ctry", "Event 2 country"],
+        ["tpy2Cty", "Event 2 city"],
+        ["tpy2Adrs", "Event 2 address"]
+      ]
+    },
+    {
+      number: 3,
+      required: false,
+      fields: [
+        ["tpy3Evt", "Event 3 type"],
+        ["tpy3Dt", "Event 3 date"],
+        ["tpy3Tm", "Event 3 time"],
+        ["tpy3Ctry", "Event 3 country"],
+        ["tpy3Cty", "Event 3 city"],
+        ["tpy3Adrs", "Event 3 address"]
+      ]
+    }
+  ];
+
+  for (const eventDef of eventDefs) {
+    const isOpen = isMsiEventBlockOpen_(eventDef.number);
+
+    if (!eventDef.required && !isOpen) {
+      continue;
+    }
+
+    for (const [id, label] of eventDef.fields) {
+      const value = getMsiTrimmedValue_(id);
+
+      if (!value) {
+        highlightField?.(id);
+        missing.push(label);
+      }
+    }
+  }
+
+  if (missing.length) {
+    return [
+      "Please complete all open events, or remove Event 2 / Event 3 if they are not needed.",
+      ...missing
+    ];
+  }
+
+  return [];
+}
+
+function escapeMsiHtml_(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+//This stops the summary modal from depending on the older external summary helper 
+// and makes the modal reflect newly re-added Event 2/Event 3.
+function generateMsiOpenEventSummaryRows_() {
+  syncMsiOptionalEventBlocksBeforeRead_();
+
+  const rows = [];
+
+  [1, 2, 3].forEach((n) => {
+    if (!isMsiEventBlockOpen_(n)) return;
+
+    const evt = getMsiTrimmedValue_(`tpy${n}Evt`);
+    const dt = getMsiTrimmedValue_(`tpy${n}Dt`);
+    const tm = getMsiTrimmedValue_(`tpy${n}Tm`);
+    const ctry = getMsiTrimmedValue_(`tpy${n}Ctry`);
+    const cty = getMsiTrimmedValue_(`tpy${n}Cty`);
+    const adrs = getMsiTrimmedValue_(`tpy${n}Adrs`);
+    const cmnt = getMsiTrimmedValue_(`tpy${n}Cmnt`);
+
+    rows.push(`
+      <div class="mb-2">
+        <strong>Event ${n}</strong>
+        <ul>
+          <li><strong>Type:</strong> ${escapeMsiHtml_(evt || "(empty)")}</li>
+          <li><strong>Date:</strong> ${escapeMsiHtml_(dt || "(empty)")}</li>
+          <li><strong>Time:</strong> ${escapeMsiHtml_(tm || "(empty)")}</li>
+          <li><strong>Country:</strong> ${escapeMsiHtml_(ctry || "(empty)")}</li>
+          <li><strong>City:</strong> ${escapeMsiHtml_(cty || "(empty)")}</li>
+          <li><strong>Address:</strong> ${escapeMsiHtml_(adrs || "(empty)")}</li>
+          ${cmnt ? `<li><strong>Comment:</strong> ${escapeMsiHtml_(cmnt)}</li>` : ""}
+        </ul>
+      </div>
+    `);
+  });
+
+  return rows.join("") || `<p class="text-muted">No event details found.</p>`;
+}
+
+//:::::::::::::::::::END::::::::::::::::::::::::::::::::
+
+
+
+/*
+This sets the picker range dynamically every day:
+Earliest selectable date = today
+Latest selectable date = today + 1 year
+*/
+
+function msiDateToInputValue_(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getMsiAllowedEventDateRange_() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const max = new Date(today);
+  max.setFullYear(max.getFullYear() + 1);
+
+  return {
+    min: msiDateToInputValue_(today),
+    max: msiDateToInputValue_(max)
+  };
+}
+
+function validateOneMsiEventDate_(el, range = getMsiAllowedEventDateRange_()) {
+  if (!el) return true;
+
+  const value = String(el.value || "").trim();
+  if (!value) {
+    el.classList.remove("is-invalid");
+    return true;
+  }
+
+  if (value < range.min || value > range.max) {
+    el.classList.add("is-invalid");
+    alert(`Please select a date between ${range.min} and ${range.max}.`);
+    el.value = "";
+    el.focus?.();
+    return false;
+  }
+
+  el.classList.remove("is-invalid");
+  return true;
+}
+
+function wireMsiEventDateLimits_() {
+  const range = getMsiAllowedEventDateRange_();
+
+  ["tpy1Dt", "tpy2Dt", "tpy3Dt"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+
+    if (el.type === "date") {
+      el.min = range.min;
+      el.max = range.max;
+    }
+
+    if (el.dataset.msiDateLimitWired === "1") {
+      validateOneMsiEventDate_(el, range);
+      return;
+    }
+
+    el.dataset.msiDateLimitWired = "1";
+
+    el.addEventListener("change", () => {
+      validateOneMsiEventDate_(el, range);
+    });
+
+    el.addEventListener("blur", () => {
+      validateOneMsiEventDate_(el, range);
+    });
+
+    validateOneMsiEventDate_(el, range);
+  });
+}
+
+function validateMsiEventDateLimits_() {
+  const range = getMsiAllowedEventDateRange_();
+
+  for (const id of ["tpy1Dt", "tpy2Dt", "tpy3Dt"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+
+    const ok = validateOneMsiEventDate_(el, range);
+    if (!ok) return false;
+  }
+
+  return true;
+}
+
+
+
 
 
 /* =================================================
@@ -991,33 +1368,94 @@ function setVisible(el, on) {
   el.style.display = on ? "" : "none";
 }
 
-function applyTypeVisibility(typeKey) {
-  const key = String(typeKey || "").toLowerCase().trim();
+function inferTypeBlockCategory(el, typeKey = "") {
+  const explicit = String(el?.getAttribute?.("data-invtype-category") || "").toLowerCase().trim();
+  if (explicit) return explicit;
 
-  // Preferred: data-driven blocks
+  const id = String(el?.id || "").toLowerCase().trim();
+  const cls = String(el?.className || "").toLowerCase();
+
+  if (id.includes("private") || id.includes("prvt") || cls.includes("private")) return "private";
+  if (id.includes("corporate") || id.includes("corp") || cls.includes("corporate")) return "corporate";
+
+  // Backward-compatible fallback for the duplicate technical key: anniversary.
+  // Corporate Anniversary usually has livestream controls; Private Anniversary does not.
+  if (String(typeKey || "").toLowerCase().trim() === "anniversary") {
+    if (el?.querySelector?.("#livestreamBlock_anniversary, #hasLivestreamYes_anniversary, #hasLivestreamNo_anniversary")) {
+      return "corporate";
+    }
+
+    if (id === "typefields_corporate_anniversary" || id === "typefields_anniversary") return "corporate";
+    if (id === "typefields_private_anniversary") return "private";
+  }
+
+  return "";
+}
+
+function normalizeUiBlockKey_(sectionOrTypeKey, ctx = null) {
+  const raw = String(sectionOrTypeKey || "").toLowerCase().trim();
+  if (raw) return raw;
+  return String(ctx?.section || ctx?.typeKey || "").toLowerCase().trim();
+}
+
+function technicalTypeKeyFromUiKey_(uiKey, ctx = null) {
+  const k = String(uiKey || "").toLowerCase().trim();
+  const ctxType = String(ctx?.typeKey || "").toLowerCase().trim();
+  if (ctxType) return ctxType;
+
+  // UI-only split keys; backend/template typeKey remains "anniversary".
+  if (k === "privateanniversary" || k === "corporateanniversary") return "anniversary";
+
+  return k;
+}
+
+function applyTypeVisibility(sectionOrTypeKey, categoryKey = "") {
+  const ctx = (typeof resolveSelectedContext === "function") ? resolveSelectedContext() : null;
+  const uiKey = normalizeUiBlockKey_(sectionOrTypeKey, ctx);
+  const technicalKey = technicalTypeKeyFromUiKey_(uiKey, ctx);
+  const cat = String(categoryKey || ctx?.categoryKey || sessionStorage.getItem("selectedCategory") || "").toLowerCase().trim();
+
+  const candidateKeys = new Set([uiKey, technicalKey].filter(Boolean));
+
   const blocks = document.querySelectorAll("[data-invtype-block]");
   if (blocks && blocks.length) {
     blocks.forEach(el => {
       const t = String(el.getAttribute("data-invtype-block") || "").toLowerCase().trim();
-      setVisible(el, t === key);
+      const blockCat = inferTypeBlockCategory(el, technicalKey);
+
+      // If a block has/inferred a category, it must match the active category.
+      // If a block has no category, keep previous generic behavior.
+      const categoryOk = blockCat ? (blockCat === cat) : true;
+      const typeOk = candidateKeys.has(t);
+
+      setVisible(el, typeOk && categoryOk);
     });
     return;
   }
 
-  // Fallback: known block IDs (works even if you haven't added data attributes yet)
   const idMap = {
     wedding: "typeFields_wedding",
     birthday: "typeFields_birthday",
+    privateanniversary: "typeFields_private_anniversary",
+    corporateanniversary: "typeFields_corporate_anniversary",
   };
 
-  // Hide any typeFields_* blocks that exist
   document.querySelectorAll('[id^="typeFields_"]').forEach(el => setVisible(el, false));
 
-  const id = idMap[key] || `typeFields_${key}`;
+  if (technicalKey === "anniversary") {
+    const ids = cat === "private"
+      ? ["typeFields_private_anniversary", "typeFields_anniversary"]
+      : ["typeFields_corporate_anniversary", "typeFields_anniversary"];
+
+    const el = ids.map(id => document.getElementById(id)).find(Boolean);
+    if (el) setVisible(el, true);
+    return;
+  }
+
+  const id = idMap[uiKey] || idMap[technicalKey] || `typeFields_${uiKey || technicalKey}`;
   const el = document.getElementById(id);
   if (el) setVisible(el, true);
 }
-
 
 let __phase2InitDone = false;
 
@@ -1037,22 +1475,15 @@ async function initPhase2Once() {
   document.getElementById("radioUseImageYes_wed")?.setAttribute("disabled", "true");
   document.getElementById("radioUseImageNo_wed")?.setAttribute("disabled", "true");
 
-
-
-  // 2) Re-run dropdown population if needed (idempotent)
+  wireMsiEventDateLimits_();
+ 
+  // 2) Lightweight Phase-2 setup.
+  // Country/city are now free-text inputs, so do not load or populate
+  // the old country/city dropdown dataset here.
   try {
-    const res = await fetch("/databases/cntry-cty.json", { cache: "no-store" });
-    const data = await res.json();
-
-    setupCountryCityChaining("tpy1Ctry", "tpy1Cty", data);
-    setupCountryCityChaining("tpy2Ctry", "tpy2Cty", data);
-    setupCountryCityChaining("tpy3Ctry", "tpy3Cty", data);
-
-    await populateAllDropdowns();
-
     bindGuestListUIOnce();
   } catch (err) {
-    console.error("❌ Phase-2 init: dropdown load failed:", err);
+    console.error("❌ Phase-2 init: guest-list setup failed:", err);
   }
 
   // 3) Fallback: if guest dropdown still empty, fill it (safe)
@@ -1210,8 +1641,12 @@ function setStage(stage, typeKey) {
     setVisible(phase1, false);
     setVisible(phase2, true);
 
-    // Show correct type block only
-    if (typeKey) applyTypeVisibility(typeKey);
+    // Show correct type block only.
+    // Use ctx.section for UI visibility, while ctx.typeKey remains the backend/template key.
+    if (typeKey) {
+      const activeCtx = (typeof resolveSelectedContext === "function") ? resolveSelectedContext() : {};
+      applyTypeVisibility(activeCtx.section || typeKey, activeCtx.categoryKey || "");
+    }
 
     // Optional: unlock
     if (typeof window.unlockFormAll === "function") {
@@ -2916,6 +3351,46 @@ window.removeEventRow = removeEventRow;
 window.msiUser = auth.currentUser || null;
 window.appCheck = window.appCheck || appCheck;
 
+function clearMsiEventBlockValues_(block) {
+  if (!block) return;
+
+  block.querySelectorAll("input, select, textarea").forEach((el) => {
+    if (!el) return;
+
+    const tag = String(el.tagName || "").toLowerCase();
+    const type = String(el.type || "").toLowerCase();
+
+    if (type === "checkbox" || type === "radio") {
+      el.checked = false;
+    } else if (tag === "select") {
+      el.selectedIndex = 0;
+    } else {
+      el.value = "";
+    }
+
+    el.classList.remove("is-invalid");
+  });
+}
+
+window.msiHideEventBlockStable = function (eventNumber, suffix = "Wed") {
+  const n = String(eventNumber || "").trim();
+  const s = String(suffix || "Wed").trim();
+
+  const block = document.getElementById(`event${n}Block${s}`);
+
+  if (!block) {
+    console.warn("[MSI] Event block not found for remove:", { eventNumber: n, suffix: s });
+    return false;
+  }
+
+  clearMsiEventBlockValues_(block);
+
+  // Do not add d-none here; existing add-event logic may rely on style.display.
+  block.style.display = "none";
+  block.dataset.msiHiddenEvent = "1";
+
+  return false;
+};
 
 // --- image upload wiring (only when input exists & only once)
 function wireImageUploadIfReady(els = formElements) {
@@ -3436,6 +3911,149 @@ window.validateGuestList = window.validateGuestList || function validateGuestLis
   return true;
 };
 
+function getMsiFirstExistingElement_(ids = []) {
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (el) return el;
+  }
+  return null;
+}
+
+function getMsiActiveInvitationValidationKey_() {
+  const ctx = resolveSelectedContext?.() || {};
+
+  const categoryKey = String(ctx.categoryKey || "").toLowerCase().trim();
+  const typeKey = String(ctx.typeKey || "").toLowerCase().trim();
+  const section = String(ctx.section || "").toLowerCase().trim();
+
+  // Prefer section because it distinguishes private anniversary from corporate anniversary.
+  if (section) return section;
+
+  if (typeKey === "anniversary") {
+    return categoryKey === "corporate" ? "corporateanniversary" : "privateanniversary";
+  }
+
+  return typeKey;
+}
+
+function validateMsiInvitationMainFields_() {
+  const key = getMsiActiveInvitationValidationKey_();
+
+  const requiredByType = {
+    wedding: [
+      { ids: ["BrideNm"], label: "Bride name is required" },
+      { ids: ["BridegrmNm"], label: "Groom name is required" },
+      { ids: ["weddingStry"], label: "Wedding invitation statement is required" }
+    ],
+
+    birthday: [
+      { ids: ["BdayNm"], label: "Birthday name is required" },
+      { ids: ["bdaycmnt"], label: "Birthday comment is required" }
+    ],
+
+    privateparty: [
+      { ids: ["PrivatePartyNm"], label: "Private Party name is required" },
+      { ids: ["privatepartycmnt"], label: "Private Party note is required" }
+    ],
+
+    clubparty: [
+      { ids: ["ClubPartyNm"], label: "Club Party name is required" },
+      { ids: ["clubpartycmnt"], label: "Club Party note is required" }
+    ],
+
+    privateanniversary: [
+      { ids: ["PrivateAnniversaryNm"], label: "Anniversary name is required" },
+      { ids: ["privateanniversarycmnt"], label: "Anniversary note is required" }
+    ],
+
+    christian: [
+      { ids: ["ChristianNm"], label: "Christian invitation name is required" },
+      { ids: ["christiancmnt"], label: "Christian invitation note is required" }
+    ],
+
+    muslim: [
+      { ids: ["MuslimNm"], label: "Muslim invitation name is required" },
+      { ids: ["muslimcmnt"], label: "Muslim invitation note is required" }
+    ],
+
+    jewish: [
+      { ids: ["JewishNm"], label: "Jewish invitation name is required" },
+      { ids: ["jewishcmnt"], label: "Jewish invitation note is required" }
+    ],
+
+    buddhist: [
+      { ids: ["BuddhistNm"], label: "Buddhist invitation name is required" },
+      { ids: ["buddhistcmnt"], label: "Buddhist invitation note is required" }
+    ],
+
+    graduation: [
+      { ids: ["GraduationNm"], label: "Graduation name is required" },
+      { ids: ["graduationcmnt"], label: "Graduation note is required" }
+    ],
+
+    funeral: [
+      { ids: ["FuneralNm"], label: "Funeral / Memorial name is required" },
+      { ids: ["funeralcmnt"], label: "Funeral / Memorial note is required" }
+    ],
+
+    others: [
+      { ids: ["otherInvitationLabel"], label: "Other invitation type / title is required" }
+      // otherInvitationDescription stays optional.
+    ],
+
+    event: [
+      { ids: ["EvntNm"], label: "Event name is required" },
+      { ids: ["evntcmnt"], label: "Event note (not comment) is required" }
+    ],
+
+    convention: [
+      { ids: ["ConventionNm"], label: "Convention name is required" },
+      { ids: ["conventioncmnt"], label: "Convention note is required" }
+    ],
+
+    inauguration: [
+      { ids: ["InaugurationNm"], label: "Inauguration name is required" },
+      { ids: ["inaugurationcmnt"], label: "Inauguration note is required" }
+    ],
+
+    corporateanniversary: [
+      { ids: ["CorporateAnniversaryNm"], label: "Corporate Anniversary name is required" },
+      { ids: ["corporateanniversarycmnt"], label: "Corporate Anniversary note is required" }
+    ],
+
+    yearendparty: [
+      { ids: ["YearEndPartyNm"], label: "Year End Party name is required" },
+      { ids: ["yearendpartycmnt"], label: "Year End Party note is required" }
+    ],
+
+    seminar: [
+      { ids: ["SeminarNm"], label: "Seminar name is required" },
+      { ids: ["seminarcmnt"], label: "Seminar note is required" }
+    ]
+  };
+
+  const rules = requiredByType[key] || [];
+  const missing = [];
+  let firstMissingEl = null;
+
+  for (const rule of rules) {
+    const el = getMsiFirstExistingElement_(rule.ids);
+    const value = String(el?.value || "").trim();
+
+    if (!value) {
+      if (el?.id) highlightField?.(el.id);
+      if (!firstMissingEl) firstMissingEl = el || null;
+      missing.push(rule.label);
+    }
+  }
+
+  if (firstMissingEl) {
+    firstMissingEl.focus?.();
+  }
+
+  return missing;
+}   
+
 // Send button handler — build summary + open modal ONLY
 const sendBtn =
   formElements?.submitWedBtn ||
@@ -3446,14 +4064,23 @@ sendBtn?.addEventListener("click", (e) => {
   e.preventDefault();
   e.stopPropagation();
 
-  // if the button sits inside a <form>, block native submit (redirect)
+  syncMsiOptionalEventBlocksBeforeRead_();
+
+  if (!validateMsiEventDateLimits_()) {
+    return;
+  }
+
+  // If the button sits inside a <form>, block native submit/navigation.
   try {
     sendBtn.closest("form")?.addEventListener(
       "submit",
-      (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+      (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      },
       { capture: true, once: true }
     );
-  } catch { }
+  } catch {}
 
   setSubmitBusy(true);
   const done = () => setSubmitBusy(false);
@@ -3461,118 +4088,41 @@ sendBtn?.addEventListener("click", (e) => {
   try {
     const missing = [];
 
-    // basic required checks
-    const ctxType = resolveSelectedContext().typeKey;
-
-    const eventName = (ctxType === "event")
-      ? (document.getElementById("EvntNm")?.value || "").trim()
-      : "";
-
-    const eventNote = (ctxType === "event")
-      ? (document.getElementById("evntcmnt")?.value || "").trim()
-      : "";
-
-    const conventionName = (ctxType === "convention")
-      ? (document.getElementById("ConventionNm")?.value || "").trim()
-      : "";
-
-    const conventionNote = (ctxType === "convention")
-      ? (document.getElementById("conventioncmnt")?.value || "").trim()
-      : "";
-
-    const inaugurationName = (ctxType === "inauguration")
-      ? (document.getElementById("InaugurationNm")?.value || "").trim()
-      : "";
-
-    const inaugurationNote = (ctxType === "inauguration")
-      ? (document.getElementById("inaugurationcmnt")?.value || "").trim()
-      : "";
+    const ctx = resolveSelectedContext();
+    const ctxType = String(ctx?.typeKey || "").toLowerCase().trim();
 
     const hasLivestream = ["event", "convention", "inauguration"].includes(ctxType)
       ? (document.getElementById(`hasLivestreamYes_${ctxType}`)?.checked === true)
       : false;
 
-    // Wedding-only required fields (until FormTypeMap drives all types)
-    // Type-specific required checks
-    const bride = (ctxType === "wedding") ? (formElements.BrideNm?.value || "").trim() : "";
-    const groom = (ctxType === "wedding") ? (formElements.BridegrmNm?.value || "").trim() : "";
-    const bdayName = (ctxType === "birthday") ? (document.getElementById("BdayNm")?.value || "").trim() : "";
-    const bdayNote = (ctxType === "birthday") ? (document.getElementById("bdaycmnt")?.value || "").trim() : "";
+    // Type-specific required checks are handled by the single global validator.
+    // This covers wedding, birthday, private types, corporate types, and others.
+    const mainFieldMissing = validateMsiInvitationMainFields_();
 
-    if (ctxType === "wedding") {
-      if (!bride) {
-        highlightField?.("BrideNm");
-        missing.push("Bride name is required");
-      }
-      if (!groom) {
-        highlightField?.("BridegrmNm");
-        missing.push("Groom name is required");
-      }
-    }
-
-    if (ctxType === "birthday") {
-      if (!bdayName) {
-        highlightField?.("BdayNm");
-        missing.push("Birthday name is required");
-      }
-      if (!bdayNote) {
-        highlightField?.("bdaycmnt");
-        missing.push("Birthday comment is required");
-      }
-    }
-
-    if (ctxType === "event") {
-      if (!eventName) {
-        highlightField?.("EvntNm");
-        missing.push("Event name is required");
-      }
-      if (!eventNote) {
-        highlightField?.("evntcmnt");
-        missing.push("Event note (not comment) is required");
-      }
-    }
-
-    if (ctxType === "convention") {
-      if (!conventionName) {
-        highlightField?.("ConventionNm");
-        missing.push("Convention name is required");
-      }
-      if (!conventionNote) {
-        highlightField?.("conventioncmnt");
-        missing.push("Convention note is required");
-      }
-    }
-
-    if (ctxType === "inauguration") {
-      if (!inaugurationName) {
-        highlightField?.("InaugurationNm");
-        missing.push("Inauguration name is required");
-      }
-      if (!inaugurationNote) {
-        highlightField?.("inaugurationcmnt");
-        missing.push("Inauguration note is required");
+    for (const msg of mainFieldMissing) {
+      if (!missing.includes(msg)) {
+        missing.push(msg);
       }
     }
 
     const inviteYes = document.getElementById("radioYesInvtWed")?.checked;
     const guestCount = (formElements.numDropdownWed?.value || "").trim();
+
     if (inviteYes && (!guestCount || guestCount === "0")) {
       missing.push("Please select the number of guests.");
     }
 
-    const templateFieldId = getActiveTemplateTargetFieldId?.() || resolveTemplateTargetFieldIdSync?.();
+    const templateFieldId =
+      getActiveTemplateTargetFieldId?.() ||
+      resolveTemplateTargetFieldIdSync?.();
+
     const templateVal = templateFieldId
       ? (document.getElementById(templateFieldId)?.value || "").trim()
       : "";
+
     if (!templateVal) {
       if (templateFieldId) highlightField?.(templateFieldId);
       missing.push("Template");
-    }
-
-    const story = (ctxType === "wedding") ? (formElements.weddingStry?.value || "").trim() : "";
-    if (ctxType === "wedding" && !story) {
-      highlightField?.("weddingStry");
-      missing.push("Story");
     }
 
     if (!formElements.tncCheckbox?.checked) {
@@ -3580,57 +4130,87 @@ sendBtn?.addEventListener("click", (e) => {
       missing.push("Terms and Conditions must be accepted");
     }
 
-    const eventMissing = validateEventType1Fields?.("tpy") || [];
-    if (eventMissing.length) missing.push(...eventMissing);
+    const eventMissing = validateMsiOpenEventFields_();
+    if (eventMissing.length) {
+      missing.push(...eventMissing);
+    }
 
-    // ✅ Strict guest enforcement
-    if (!window.validateGuestList()) { done(); return; }
-
-     const fileInputEl = document.getElementById("fileInput");
-      const editTicket = window.__msiEditCtx?.raw || null;
-      const isEditMode = (new URLSearchParams(location.search).get("mode") || "").toLowerCase() === "edit";
-      const isUsrEdit = isEditMode && editTicket && isUserImageTicket_(editTicket);
-      const existingUsrImageUrl = isUsrEdit ? getExistingUserImageUrlFromTicket_(editTicket) : "";
-
-      const fileUploadVisible =
-        fileInputEl &&
-        fileInputEl.disabled !== true &&
-        fileInputEl.offsetParent !== null;
-
-      const hasNewUpload = !!fileInputEl?.files?.length;
-
-      // User image is required if:
-      // - fresh creation selected user image mode
-      // - OR edit mode is a USR/user-image ticket
-      const wantsUpload =
-        (
-          formElements.radioYes?.checked === true ||
-          isUsrEdit
-        ) &&
-        fileUploadVisible;
-
-      if (isUsrEdit && !existingUsrImageUrl && !hasNewUpload) {
-        missing.push("User image upload is required for this user-image invitation.");
-      } else {
-        validateImageUpload?.(fileInputEl, wantsUpload && !existingUsrImageUrl, missing);
-      }
-
-    if (missing.length) {
-      alert("⚠️ Please complete the following before submitting:\n\n" + missing.join("\n"));
+    // Strict guest enforcement.
+    // This is now safely inside the click handler, so return is legal.
+    if (!window.validateGuestList()) {
       done();
       return;
     }
 
-    // Build summary HTML
-    const submissionType = (sessionStorage.getItem("selectedTypeKey") || sessionStorage.getItem("selectedInvitationType") || "unknown").toLowerCase();
-    const readableType = submissionType.charAt(0).toUpperCase() + submissionType.slice(1);
-    //const hasLivestream = (typeKey === "event") ? (document.getElementById("hasLivestreamYes_event")?.checked === true)  : false;
-    const imgMode = currentImageMode?.();
+    const fileInputEl = document.getElementById("fileInput");
+    const editTicket = window.__msiEditCtx?.raw || null;
+
+    const isEditMode =
+      (new URLSearchParams(location.search).get("mode") || "").toLowerCase() === "edit";
+
+    const isUsrEdit =
+      isEditMode &&
+      editTicket &&
+      (
+        typeof isUserImageTicket_ === "function"
+          ? isUserImageTicket_(editTicket)
+          : false
+      );
+
+    const existingUsrImageUrl =
+      isUsrEdit && typeof getExistingUserImageUrlFromTicket_ === "function"
+        ? getExistingUserImageUrlFromTicket_(editTicket)
+        : "";
+
+    const fileUploadVisible =
+      fileInputEl &&
+      fileInputEl.disabled !== true &&
+      fileInputEl.offsetParent !== null;
+
+    const hasNewUpload = !!fileInputEl?.files?.length;
+
+    const wantsUpload =
+      (
+        formElements.radioYes?.checked === true ||
+        isUsrEdit
+      ) &&
+      fileUploadVisible;
+
+    if (isUsrEdit && !existingUsrImageUrl && !hasNewUpload) {
+      missing.push("User image upload is required for this user-image invitation.");
+    } else {
+      validateImageUpload?.(fileInputEl, wantsUpload && !existingUsrImageUrl, missing);
+    }
+
+    const uniqueMissing = [
+      ...new Set(
+        missing
+          .map((msg) => String(msg || "").trim())
+          .filter(Boolean)
+      )
+    ];
+
+    if (uniqueMissing.length) {
+      alert("⚠️ Please complete the following before submitting:\n\n" + uniqueMissing.join("\n"));
+      done();
+      return;
+    }
 
     if (!validatePdfQrPackage_()) {
       done();
       return;
     }
+
+    const submissionType = (
+      sessionStorage.getItem("selectedTypeKey") ||
+      sessionStorage.getItem("selectedInvitationType") ||
+      "unknown"
+    ).toLowerCase();
+
+    const readableType =
+      submissionType.charAt(0).toUpperCase() + submissionType.slice(1);
+
+    const imgMode = currentImageMode?.();
 
     const pdfQrQuantity = getSelectedPdfQrQuantity_();
     const guestCountForPricing = getCurrentGuestCountForPricing_();
@@ -3639,8 +4219,6 @@ sendBtn?.addEventListener("click", (e) => {
       (imgMode === "user" && formElements.fileInput?.files?.[0]?.name)
         ? formElements.fileInput.files[0].name
         : null;
-
-    //const ctxType = resolveSelectedContext().typeKey;
 
     const birthdayBlock = (ctxType === "birthday") ? `
       <li><strong>Celebrant:</strong> ${document.getElementById("BdayNm")?.value?.trim() || "(none)"}</li>
@@ -3689,7 +4267,7 @@ sendBtn?.addEventListener("click", (e) => {
       </ul>
       <hr/>
       <h5>Event Details</h5>
-      ${generateEventSummaryRows?.(3) || ""}
+      ${generateMsiOpenEventSummaryRows_()}
       <hr/>
       <h5>Guest List</h5>
       <ul>${Array.from(formElements.listContainerWed?.querySelectorAll(".listItem, input, textarea") || [])
@@ -3712,6 +4290,8 @@ sendBtn?.addEventListener("click", (e) => {
     alert("Unexpected error while preparing the summary. Please refresh and try again.");
   }
 });
+      
+      
 
 // Ensure spinner is idle when modal shows
 document.getElementById("summaryModal")
@@ -3728,6 +4308,40 @@ document.getElementById("summaryModal")
   btn.dataset.guestGuard = "1";
 
   btn.addEventListener("click", (e) => {
+  syncMsiOptionalEventBlocksBeforeRead_();  /*This prevents a stale modal from saving if the user changed Event 2/Event 3 after the previous review. */
+
+  const eventMissing = validateMsiOpenEventFields_();
+
+  if (eventMissing.length) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+    alert(eventMissing.join("\n"));
+    return;
+  }
+
+  //:::::Also block final Save Draft, for safety
+  /*
+   So the confirm guard should now check:
+    1. Main invitation fields
+    2. Open event fields
+    3. Guest list
+    4. PDF/QR package
+  */
+    const mainFieldMissing = validateMsiInvitationMainFields_();
+
+  if (mainFieldMissing.length) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+
+    alert(mainFieldMissing.join("\n"));
+    return;
+  }
+  //:::::::::::::::::::::::::::::::::::::::::::::::::::
+  //:::::::::::::::::::::::::::::::::::::::::::::::::::
+
   if (!window.validateGuestList() || !validatePdfQrPackage_()) {
     e.preventDefault();
     e.stopPropagation();
@@ -4399,8 +5013,152 @@ function collectEventFromDom(idx) {
 **/
 
 
+
+/* ID: [DISPLAY_CONTRACT_HELPERS_v2]
+   Stable contract:
+   - typeKey remains technical/backend/template key.
+   - section is UI-only and may be unique, e.g. privateanniversary/corporateanniversary.
+   - form.name1/form.name2/form.comment/displayName are normalized display fields used by viewer/admin.
+   - Extra aliases are backward-compatible only; do not route logic from them.
+*/
+function msiFirstNonEmpty_(...values) {
+  for (const value of values) {
+    const text = String(value ?? "").trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function msiGetByIdInScope_(scope, id) {
+  if (!id) return null;
+  if (scope?.querySelector) {
+    try {
+      const local = scope.querySelector(`#${CSS.escape(id)}`);
+      if (local) return local;
+    } catch {
+      try {
+        const local = scope.querySelector(`[id="${String(id).replace(/"/g, '\\"')}"]`);
+        if (local) return local;
+      } catch {}
+    }
+  }
+  return document.getElementById(id);
+}
+
+function msiPickDomValue_(scope, ids = []) {
+  for (const id of ids.flat()) {
+    const el = msiGetByIdInScope_(scope, id);
+    const value = String(el?.value ?? el?.textContent ?? "").trim();
+    if (value) return value;
+  }
+  return "";
+}
+
+function getActiveTypeBlockForDisplay_(typeKey, categoryKey = "") {
+  const ctx = (typeof resolveSelectedContext === "function") ? resolveSelectedContext() : {};
+  const section = String(ctx?.section || "").toLowerCase().trim();
+  const technicalKey = String(typeKey || ctx?.typeKey || "").toLowerCase().trim();
+  const cat = String(categoryKey || ctx?.categoryKey || sessionStorage.getItem("selectedCategory") || "").toLowerCase().trim();
+  const candidateKeys = new Set([section, technicalKey].filter(Boolean));
+
+  const blocks = Array.from(document.querySelectorAll("[data-invtype-block]"));
+  if (!blocks.length) return null;
+
+  const visibleMatch = blocks.find(el => {
+    const t = String(el.getAttribute("data-invtype-block") || "").toLowerCase().trim();
+    const blockCat = inferTypeBlockCategory?.(el, technicalKey) || "";
+    const categoryOk = blockCat ? blockCat === cat : true;
+    const isVisible = !el.classList.contains("d-none") && getComputedStyle(el).display !== "none";
+    return candidateKeys.has(t) && categoryOk && isVisible;
+  });
+  if (visibleMatch) return visibleMatch;
+
+  return blocks.find(el => {
+    const t = String(el.getAttribute("data-invtype-block") || "").toLowerCase().trim();
+    const blockCat = inferTypeBlockCategory?.(el, technicalKey) || "";
+    const categoryOk = blockCat ? blockCat === cat : true;
+    return candidateKeys.has(t) && categoryOk;
+  }) || null;
+}
+
+function resolveInvitationMetaFromDom_(typeKey, categoryKey = "") {
+  const key = String(typeKey || "").toLowerCase().trim();
+  const cat = String(categoryKey || "").toLowerCase().trim();
+  const block = getActiveTypeBlockForDisplay_(key, cat);
+
+  const metaMap = {
+    wedding: { nameIds: ["BrideNm"], name2Ids: ["BridegrmNm"], noteIds: ["weddingStry"] },
+    birthday: { nameIds: ["BdayNm"], noteIds: ["bdaycmnt"] },
+    privateparty: { nameIds: ["PrivatePartyNm", "privatepartyNm", "privatePartyNm", "PrvtprtyNm"], noteIds: ["privatepartycmnt", "privatePartyCmnt", "privatepartyNote", "Prvtprtycmnt"] },
+    clubparty: { nameIds: ["ClubPartyNm", "clubpartyNm", "clubPartyNm", "ClbprtyNm"], noteIds: ["clubpartycmnt", "clubPartyCmnt", "clubpartyNote", "Clbprtycmnt"] },
+    anniversary: cat === "private"
+      ? { nameIds: ["PrivateAnniversaryNm", "privateanniversaryNm", "AnniversaryNm"], noteIds: ["privateanniversarycmnt", "privateAnniversaryCmnt", "anniversarycmnt"] }
+      : { nameIds: ["CorporateAnniversaryNm", "AnniversaryNm"], noteIds: ["corporateanniversarycmnt", "anniversarycmnt"] },
+    christian: { nameIds: ["ChristianNm", "christianNm", "ChristNm"], noteIds: ["christiancmnt", "christianCmnt", "christianNote", "Christcmnt"] },
+    muslim: { nameIds: ["MuslimNm", "muslimNm"], noteIds: ["muslimcmnt", "muslimCmnt", "muslimNote"] },
+    jewish: { nameIds: ["JewishNm", "JudeaNm", "jewishNm", "judeaNm"], noteIds: ["jewishcmnt", "judeacmnt", "jewishCmnt", "jewishNote"] },
+    buddhist: { nameIds: ["BuddhistNm", "BuddhaNm", "buddhistNm", "buddhaNm"], noteIds: ["buddhistcmnt", "buddhacmnt", "buddhistCmnt", "buddhistNote"] },
+    graduation: { nameIds: ["GraduationNm", "GrdtnNm", "graduationNm"], noteIds: ["graduationcmnt", "grdtncmnt", "graduationCmnt", "graduationNote"] },
+    funeral: { nameIds: ["FuneralNm", "FunrlNm", "funeralNm"], noteIds: ["funeralcmnt", "funrlcmnt", "funeralCmnt", "funeralNote"] },
+    event: { nameIds: ["EvntNm"], noteIds: ["evntcmnt"] },
+    convention: { nameIds: ["ConventionNm"], noteIds: ["conventioncmnt"] },
+    inauguration: { nameIds: ["InaugurationNm"], noteIds: ["inaugurationcmnt"] },
+    yearendparty: { nameIds: ["YearEndPartyNm"], noteIds: ["yearendpartycmnt"] },
+    seminar: { nameIds: ["SeminarNm"], noteIds: ["seminarcmnt"] },
+    others: { nameIds: ["otherInvitationLabel"], noteIds: ["otherInvitationDescription"] },
+  };
+
+  const cfg = metaMap[key] || {};
+  return {
+    name: msiPickDomValue_(block, cfg.nameIds || []),
+    name2: msiPickDomValue_(block, cfg.name2Ids || []),
+    note: msiPickDomValue_(block, cfg.noteIds || []),
+  };
+}
+
+function applyDisplayContractToPayload_(payload, meta = {}) {
+  if (!payload || typeof payload !== "object") return payload;
+
+  const name = msiFirstNonEmpty_(meta.name, payload.name1, payload.birthdayName, payload.eventName, payload.conventionName, payload.inaugurationName, payload.anniversaryName, payload.yearendpartyName, payload.seminarName, payload.otherInvitationLabel, payload.bride);
+  const name2 = msiFirstNonEmpty_(meta.name2, payload.name2, payload.groom);
+  const note = msiFirstNonEmpty_(meta.note, payload.comment, payload.story, payload.birthdayMessage, payload.eventComment, payload.conventionComment, payload.inaugurationComment, payload.anniversaryComment, payload.yearendpartyComment, payload.seminarComment, payload.otherInvitationDescription);
+  const displayName = (name && name2) ? `${name} & ${name2}` : name;
+
+  // Canonical display contract for viewer/admin/new integrations.
+  if (name) payload.name1 = name;
+  if (name2) payload.name2 = name2;
+  if (displayName) payload.displayName = displayName;
+  if (note) payload.comment = note;
+
+  // Compatibility aliases for older viewer/admin/email/PDF code paths.
+  if (name) {
+    payload.name = payload.name || name;
+    payload.primaryName = payload.primaryName || name;
+    payload.hostName = payload.hostName || displayName || name;
+    payload.invitationTitle = payload.invitationTitle || displayName || name;
+    payload.eventTitle = payload.eventTitle || name;
+    payload.title = payload.title || displayName || name;
+  }
+
+  if (note) {
+    payload.story = payload.story || note;
+    payload.note = payload.note || note;
+    payload.description = payload.description || note;
+  }
+
+  const typeKey = String(payload.typeKey || payload.invitationType || payload.type || "").toLowerCase().trim();
+  if (typeKey && name && !payload[`${typeKey}Name`]) payload[`${typeKey}Name`] = name;
+  if (typeKey && note && !payload[`${typeKey}Comment`]) payload[`${typeKey}Comment`] = note;
+
+  return payload;
+}
+
 //event collector helper
 function collectEventFromDom(idx) {
+  if (!syncMsiEventBlockBeforeRead_(idx)) {
+    return null;
+  }
+
   // 🔧 Adjust these ID patterns if your real IDs differ
   const typeEl = document.getElementById(`tpy${idx}Evt`);
   const dateEl = document.getElementById(`tpy${idx}Dt`);
@@ -4523,10 +5281,14 @@ function collectEventFromDom(idx) {
     const uid = window.msiUser?.uid || user.uid || "dev-local";
     const idToken = await user.getIdToken();
 
+    const invitationLanguage = getCurrentInvitationLanguage_();
+
     const result = await handleFinalSubmission({
       ticketId,
       templateId: baseId,
       uid,
+      language: invitationLanguage,
+      preferredLanguage: invitationLanguage,
       placeholders: fixedTokens,
       doNotEscape,
       usedKeys,
@@ -4633,6 +5395,8 @@ function collectEventFromDom(idx) {
     let success = false;
 
     try {
+       syncMsiOptionalEventBlocksBeforeRead_(); /*The final Save Draft handler currently builds events directly from collectEventFromDom(1), (2), and (3). This makes sure the event state is repaired immediately before payload creation. */
+
       // Build events
       const events = [];
       const e1 = collectEventFromDom(1); if (e1) events.push(e1);
@@ -4689,10 +5453,15 @@ function collectEventFromDom(idx) {
 // Discount is applied first, then commission is calculated on finalAmount.
      
       const pdfQrQuantity = getSelectedPdfQrQuantity_();
+      const invitationLanguage = getCurrentInvitationLanguage_();
+
       const payload = {
       
         uid,
         email,
+
+        language: invitationLanguage,
+        preferredLanguage: invitationLanguage,
 
         category: ctx.categoryKey || "private",
         invitationType: typeKey,
@@ -4775,6 +5544,9 @@ function collectEventFromDom(idx) {
 
         events
       };
+
+      const displayMeta = resolveInvitationMetaFromDom_(typeKey, ctx.categoryKey || "");
+      applyDisplayContractToPayload_(payload, displayMeta);
 
       if (!payload.templateId) {
         alert("Please choose a template first.");

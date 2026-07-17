@@ -3,6 +3,12 @@ import {
   submitSaveMyDateResponse
 } from "./smd-api.js";
 
+import {
+  initSmdI18n,
+  smdT,
+  getSmdLang
+} from "./smd-i18n.js";
+
 const FIXED_LABEL = "Formal Invitation to follow.";
 
 let currentOrderId = "";
@@ -23,13 +29,13 @@ function escapeHtml(value) {
 }
 
 function formatDisplayDate(rawDate) {
-  if (!rawDate) return "Date";
+  if (!rawDate) return smdT("dateFallback", "Date");
 
   try {
     const d = new Date(`${rawDate}T00:00:00`);
     if (Number.isNaN(d.getTime())) return rawDate;
 
-    return d.toLocaleDateString("en-GB", {
+    return d.toLocaleDateString(getSmdLang() === "en" ? "en-GB" : getSmdLang(), {
       day: "2-digit",
       month: "long",
       year: "numeric"
@@ -94,15 +100,23 @@ async function renderPublicOrder(order) {
   const template = order.template || {};
 
   const data = {
-    hostName: form.hostName || "Host Name",
-    eventReason: form.eventReason || form.eventName || "Event / Reason",
-    eventName: form.eventName || form.eventReason || "Event / Reason",
+    hostName: form.hostName || smdT("hostNameFallback", "Host Name"),
+    eventReason:
+      form.eventReason ||
+      form.eventName ||
+      smdT("eventReasonFallback", "Event / Reason"),
+    eventName:
+      form.eventName ||
+      form.eventReason ||
+      smdT("eventReasonFallback", "Event / Reason"),
     date: form.date || "",
     eventDate: formatDisplayDate(form.date || ""),
     city: form.city || "",
     country: form.country || "",
     cityCountry: form.cityCountry || [form.city, form.country].filter(Boolean).join(", "),
-    fixedLabel: form.fixedLabel || FIXED_LABEL,
+
+    // This is fixed SMD text, not host-entered data, so it follows selected language.
+    fixedLabel: smdT("formalInvitationToFollow", form.fixedLabel || FIXED_LABEL),
 
     backgroundImageUrl: template.backgroundPath || template.thumbnailPath || "",
     backgroundPath: template.backgroundPath || template.thumbnailPath || "",
@@ -129,7 +143,7 @@ function bindResponseForm() {
 
     const status = byId("smdPublicResponseStatus");
     const submitBtn = form.querySelector('button[type="submit"]');
-    const oldText = submitBtn?.textContent || "Submit response";
+    const oldText = submitBtn?.textContent || smdT("submitResponse", "Submit response");
 
     const answer = new FormData(form).get("answer");
 
@@ -146,17 +160,17 @@ function bindResponseForm() {
     try {
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = "Submitting...";
+        submitBtn.textContent = smdT("submitting", "Submitting...");
       }
 
       if (status) {
-        status.textContent = "Submitting your response...";
+        status.textContent = smdT("submittingYourResponse", "Submitting your response...");
       }
 
       await submitSaveMyDateResponse(payload);
 
       if (status) {
-        status.textContent = "Thank you. Your response has been submitted.";
+        status.textContent = smdT("responseSubmitted", "Thank you. Your response has been submitted.");
       }
 
       form.reset();
@@ -164,11 +178,13 @@ function bindResponseForm() {
     } catch (err) {
       console.error("[SMD Public] response submit failed:", err);
 
+      const msg = err?.message || smdT("couldNotSubmitResponse", "Could not submit response.");
+
       if (status) {
-        status.textContent = err?.message || "Could not submit response.";
+        status.textContent = msg;
       }
 
-      alert(err?.message || "Could not submit response.");
+      alert(msg);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -189,14 +205,14 @@ async function initPublicView() {
 
   if (!currentOrderId || !currentToken) {
     if (status) {
-      status.textContent = "Invalid Save My Date link.";
+      status.textContent = smdT("invalidSaveMyDateLink", "Invalid Save My Date link.");
     }
     return;
   }
 
   try {
     if (status) {
-      status.textContent = "Loading Save My Date...";
+      status.textContent = smdT("loadingSaveMyDate", "Loading Save My Date...");
     }
 
     currentPublicOrder = await getSaveMyDatePublicOrder(
@@ -217,12 +233,19 @@ async function initPublicView() {
     console.error("[SMD Public] load failed:", err);
 
     if (status) {
-      status.textContent = err?.message || "Could not load this Save My Date page.";
+      status.textContent = err?.message || smdT("couldNotLoadSaveMyDate", "Could not load this Save My Date page.");
     }
   }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initSmdI18n();
   bindResponseForm();
   initPublicView();
+
+  document.addEventListener("smd:languagechange", async () => {
+    if (currentPublicOrder) {
+      await renderPublicOrder(currentPublicOrder);
+    }
+  });
 });

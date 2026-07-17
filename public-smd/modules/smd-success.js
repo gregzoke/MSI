@@ -1,5 +1,11 @@
 import { requireSaveMyDateAuth } from "./smd-auth.js";
 import { getSaveMyDateHostSummary } from "./smd-api.js";
+import {
+  initSmdI18n,
+  smdT
+} from "./smd-i18n.js";
+
+let latestResponsesCache_ = [];
 
 function byId(id) {
   return document.getElementById(id);
@@ -31,9 +37,9 @@ function escapeHtml_(value) {
 function formatSmdAnswer_(answer) {
   const clean = String(answer || "").trim().toLowerCase();
 
-  if (clean === "yes") return "Yes";
-  if (clean === "no") return "No";
-  if (clean === "maybe") return "Maybe";
+  if (clean === "yes") return smdT("yes", "Yes");
+  if (clean === "no") return smdT("no", "No");
+  if (clean === "maybe") return smdT("maybe", "Maybe");
 
   return clean ? clean.toUpperCase() : "-";
 }
@@ -43,14 +49,15 @@ function renderLatestResponses(responses) {
   if (!wrap) return;
 
   const list = Array.isArray(responses) ? responses : [];
+  latestResponsesCache_ = list;
 
   if (!list.length) {
-    wrap.innerHTML = `<p class="smd-muted">No responses yet.</p>`;
+    wrap.innerHTML = `<p class="smd-muted">${escapeHtml_(smdT("noResponsesYet", "No responses yet."))}</p>`;
     return;
   }
 
   const rows = list.map((r) => {
-    const name = escapeHtml_(r?.name || "Guest");
+    const name = escapeHtml_(r?.name || smdT("guest", "Guest"));
     const email = escapeHtml_(r?.email || "");
     const answer = escapeHtml_(formatSmdAnswer_(r?.answer || ""));
     const note = escapeHtml_(r?.note || "");
@@ -76,17 +83,24 @@ function renderLatestResponses(responses) {
       <table class="smd-response-table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Email</th>
-            <th>Response</th>
-            <th>Note</th>
-            <th>Date</th>
+            <th>${escapeHtml_(smdT("name", "Name"))}</th>
+            <th>${escapeHtml_(smdT("email", "Email"))}</th>
+            <th>${escapeHtml_(smdT("response", "Response"))}</th>
+            <th>${escapeHtml_(smdT("note", "Note"))}</th>
+            <th>${escapeHtml_(smdT("submittedAt", "Date"))}</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
   `;
+}
+
+function resetCopyButtonText_() {
+  const btn = byId("smdCopyShareLinkBtn");
+  if (btn) {
+    btn.textContent = smdT("copyShareLink", "Copy share link");
+  }
 }
 
 function bindCopyButton() {
@@ -102,34 +116,31 @@ function bindCopyButton() {
 
     try {
       await navigator.clipboard.writeText(url);
-      btn.textContent = "Copied";
-      setTimeout(() => {
-        btn.textContent = "Copy share link";
-      }, 1800);
+      btn.textContent = smdT("copied", "Copied");
+      setTimeout(resetCopyButtonText_, 1800);
     } catch {
       input.select();
       document.execCommand("copy");
-      btn.textContent = "Copied";
-      setTimeout(() => {
-        btn.textContent = "Copy share link";
-      }, 1800);
+      btn.textContent = smdT("copied", "Copied");
+      setTimeout(resetCopyButtonText_, 1800);
     }
   });
 }
 
 async function initSuccessPage() {
-
   console.log("[SMD Success] smd-success.js loaded and initSuccessPage started");
+
   const params = new URLSearchParams(window.location.search);
   const orderId =
     params.get("order") ||
     sessionStorage.getItem("smdLastOrderId") ||
     "";
+
   console.log("[SMD Success] resolved orderId:", orderId);
   setText("smdSuccessOrderId", orderId || "-");
 
   if (!orderId) {
-    setText("smdPaymentStatus", "Missing order ID.");
+    setText("smdPaymentStatus", smdT("missingOrderId", "Missing order ID."));
     return;
   }
 
@@ -137,12 +148,12 @@ async function initSuccessPage() {
   if (!user) return;
 
   try {
-    setText("smdPaymentStatus", "Loading order...");
+    setText("smdPaymentStatus", smdT("loadingOrder", "Loading order..."));
 
     const result = await getSaveMyDateHostSummary(orderId);
     console.log("[SMD Success] host summary result:", result);
-    
-    setText("smdPaymentStatus", result?.payment?.status || "unknown");
+
+    setText("smdPaymentStatus", result?.payment?.status || smdT("unknown", "unknown"));
 
     const publicUrl = result?.publicPage?.url || "";
     const shareSection = byId("smdShareSection");
@@ -162,11 +173,17 @@ async function initSuccessPage() {
     renderLatestResponses(result?.responses?.latest || []);
   } catch (err) {
     console.error("[SMD Success] load failed:", err);
-    setText("smdPaymentStatus", err?.message || "Could not load order.");
+    setText("smdPaymentStatus", err?.message || smdT("couldNotLoadOrder", "Could not load order."));
   }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initSmdI18n();
   bindCopyButton();
   initSuccessPage();
+
+  document.addEventListener("smd:languagechange", () => {
+    resetCopyButtonText_();
+    renderLatestResponses(latestResponsesCache_);
+  });
 });
