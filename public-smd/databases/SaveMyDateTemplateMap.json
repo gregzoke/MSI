@@ -7,7 +7,6 @@
           "label": "Private Template 1",
           "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit1.png",
           "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit1.png",
-          "brandOverlayPath": "https://www.myspecialinvitation.com/SiteBkGrnd/prvt/plain-trsprt-bkgrnd.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
@@ -16,7 +15,6 @@
           "label": "Private Template 2",
           "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit2.png",
           "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit2.png",
-          "brandOverlayPath": "https://www.myspecialinvitation.com/SiteBkGrnd/prvt/4CornerFrame.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
@@ -83,6 +81,86 @@
           "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit10.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit11",
+          "label": "Private Template 11",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit11.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit11.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit12",
+          "label": "Private Template 12",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit12.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit12.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit13",
+          "label": "Private Template 13",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit13.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit13.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit14",
+          "label": "Private Template 14",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit14.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit14.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit15",
+          "label": "Private Template 15",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit15.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit15.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit16",
+          "label": "Private Template 16",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit16.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit16.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit17",
+          "label": "Private Template 17",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit17.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit17.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit18",
+          "label": "Private Template 18",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit18.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit18.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit19",
+          "label": "Private Template 19",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit19.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit19.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdprvmsit20",
+          "label": "Private Template 20",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Private/smdprvmsit20.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit20.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
         }
       ]
     }
@@ -94,83 +172,163 @@
           "templateId": "smdcorpmsit1",
           "label": "Corporate Template 1",
           "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit1.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit1.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit1.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit2",
           "label": "Corporate Template 2",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit12.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit12.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit2.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit2.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit3",
           "label": "Corporate Template 3",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit13.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit13.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit3.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit3.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit4",
           "label": "Corporate Template 4",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit14.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit14.png",
-
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit4.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit4.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit5",
           "label": "Corporate Template 5",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit15.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit15.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit5.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit5.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit6",
           "label": "Corporate Template 6",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit16.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit16.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit6.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit6.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit7",
           "label": "Corporate Template 7",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit17.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit17.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit7.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit7.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit8",
           "label": "Corporate Template 8",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit18.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit18.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit8.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit8.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit9",
           "label": "Corporate Template 9",
-          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit19.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit19.png",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit9.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit9.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         },
         {
           "templateId": "smdcorpmsit10",
           "label": "Corporate Template 10",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit10.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit10.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit11",
+          "label": "Corporate Template 11",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit11.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit11.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit12",
+          "label": "Corporate Template 12",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit12.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit12.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit13",
+          "label": "Corporate Template 13",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit13.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit13.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit14",
+          "label": "Corporate Template 14",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit14.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit14.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit15",
+          "label": "Corporate Template 15",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit15.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit15.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit16",
+          "label": "Corporate Template 16",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit16.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit16.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit17",
+          "label": "Corporate Template 17",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit17.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit17.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit18",
+          "label": "Corporate Template 18",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit18.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit18.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit19",
+          "label": "Corporate Template 19",
+          "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit19.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit19.png",
+          "htmlPath": "/templates/shared/smd-default.html",
+          "enabled": true
+        },
+        {
+          "templateId": "smdcorpmsit20",
+          "label": "Corporate Template 20",
           "thumbnailPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit20.png",
-          "backgroundPath": "/TpltImages/SaveMyDate/Private/smdprvmsit20.png",
+          "backgroundPath": "/TpltImages/SaveMyDate/Corporate/smdcorpmsit20.png",
           "htmlPath": "/templates/shared/smd-default.html",
           "enabled": true
         }
+
       ]
     }
   }

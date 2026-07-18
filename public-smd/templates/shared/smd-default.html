@@ -6,10 +6,16 @@
     <title>Save My Date</title>
 
     <style>
+      @import url("https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap");
       * {
         box-sizing: border-box;
       }
+    
+      :root {
+        --smd-display-font: "Great Vibes", cursive;
+      }
 
+     
       html,
       body {
         margin: 0;
@@ -56,17 +62,22 @@
         opacity: 0.65;
       }
 
-      .smd-template-content {
-        width: min(560px, 100%);
-        padding: 42px 30px;
-        border-radius: 26px;
-        background: rgba(255, 255, 255, 0.76);
-        border: 1px solid rgba(255, 255, 255, 0.65);
-        backdrop-filter: blur(4px);
-        position: relative;
-        z-index: 2;
-      }
-
+     .smd-template-content {
+      width: 100%;
+      max-width: 560px;
+      min-width: 0;
+      margin-inline: auto;
+      justify-self: center;
+      align-self: center;
+      padding: 42px 30px;
+      border-radius: 26px;
+      background: rgba(255, 255, 255, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.65);
+      backdrop-filter: blur(4px);
+      position: relative;
+      z-index: 2;
+    }
+/*
       .eyebrow {
         text-transform: uppercase;
         letter-spacing: 0.18em;
@@ -75,20 +86,68 @@
         margin-bottom: 20px;
         color: #1d4ed8;
       }
+*/
 
-      h1 {
-        font-size: clamp(42px, 8vw, 76px);
-        line-height: 1;
-        margin: 0 0 18px;
-        color: #0f172a;
+       .eyebrow {
+        font-family: var(--smd-display-font);
+        text-transform: uppercase;
+        font-weight: 400;
+        letter-spacing: 0.18em;
+        font-size: 26px;
+        margin-bottom: 20px;
+        color: #1d4ed8;
       }
 
+        h4 {
+        font-family: Arial, sans-serif;
+        font-size: clamp(24px, 4.2vw, 36px);
+        font-weight: 800;
+        line-height: 1.08;
+        margin: 0 auto 18px;
+        color: #0f172a;
+        max-width: 100%;
+        text-align: center;
+        overflow-wrap: anywhere;
+        word-break: normal;
+      }
+
+/*
+h4 {
+  font-family: var(--smd-display-font);
+  font-size: clamp(48px, 7vw, 82px);
+  font-weight: 400;
+  line-height: 1.05;
+  margin: 0 0 18px;
+  color: #0f172a;
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: normal;
+  text-wrap: balance;
+}
+*/
+
+/*
       .event-reason {
         font-size: clamp(22px, 4vw, 36px);
         font-weight: 700;
         margin: 0 0 22px;
         color: #1e3a8a;
       }
+
+*/
+
+.event-reason {
+  font-family: var(--smd-display-font);
+  font-size: clamp(30px, 5vw, 46px);
+  font-weight: 400;
+  line-height: 1.08;
+  margin: 0 auto 22px;
+  color: #1e3a8a;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
 
       .date {
         font-size: clamp(24px, 4vw, 38px);
@@ -113,6 +172,29 @@
         font-size: 18px;
         border: 1px solid rgba(37, 99, 235, 0.22);
       }
+
+      .smd-template-content > * {
+  max-width: 100%;
+}
+
+      @media (max-width: 520px) {
+  .smd-template-page {
+    padding: 36px 24px;
+  }
+
+  .smd-template-content {
+    padding: 36px 22px;
+    max-width: 100%;
+  }
+
+ h4 {
+  font-size: clamp(23px, 5.5vw, 34px);
+}
+
+  .event-reason {
+    font-size: clamp(30px, 8vw, 48px);
+  }
+}
     </style>
   </head>
 
@@ -126,7 +208,8 @@
       <section class="smd-template-content">
         <div class="eyebrow">Save My Date</div>
 
-        <h1>{{hostName}}</h1>
+       <h4>{{hostName}}</h4>
+        
 
         <p class="event-reason">{{eventReason}}</p>
 

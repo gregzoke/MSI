@@ -2759,14 +2759,16 @@ exports.createSaveMyDateCheckoutSession = onRequestV2(
         authUser.uid
       );
 
-      const paymentStatus = String(order?.payment?.status || "").toLowerCase();
+      //:::::::::::This prevents a gifted order from being sent to Stripe.:::::::::::::
+      const paymentStatus = smdGetOrderActivationStatus_(order);
 
-      if (paymentStatus === "paid") {
+      if (smdIsActivePaymentStatus_(paymentStatus)) {
         return res.status(409).json({
           ok: false,
-          error: "This Save My Date order is already paid."
+          error: "This Save My Date order is already active."
         });
       }
+     //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
       const stripeKey = STRIPE_SECRET_KEY.value();
       computeStripeModeSafety_(stripeKey);
@@ -2908,13 +2910,14 @@ exports.getSaveMyDatePublicOrder = onRequestV2(
       }
 
       const order = snap.val() || {};
+
       const publicPage = order.publicPage || {};
-      const paymentStatus = String(order?.payment?.status || "").toLowerCase();
+      const paymentStatus = smdGetOrderActivationStatus_(order);
 
       if (
         publicPage.enabled !== true ||
         String(publicPage.token || "") !== token ||
-        paymentStatus !== "paid"
+        !smdIsActivePaymentStatus_(paymentStatus)
       ) {
         return res.status(403).json({
           ok: false,
@@ -3200,13 +3203,33 @@ exports.getSaveMyDateHostSummary = onRequestV2(
         });
       }
 
-      const paymentStatus = String(order?.payment?.status || "")
-        .trim()
-        .toLowerCase();
+      /*
+       This is the key change for your manual gift workflow. Once an order is marked gifted, opening host 
+       summary will ensure the public page is created and responses are enabled.
+      */
 
-      if (paymentStatus === "paid") {
-        await ensureSaveMyDatePublicPageForPaidOrder_(orderId);
+     const paymentStatus = smdGetOrderActivationStatus_(order);
+
+      if (smdIsActivePaymentStatus_(paymentStatus)) {
+        const ensured = await ensureSaveMyDatePublicPageForPaidOrder_(orderId);
+
+        // For gifted orders, the host-ready email should also be possible.
+        // sendSaveMyDateHostReadyEmail_ is idempotent and skips if already sent.
+        if (ensured?.ok && ensured?.publicUrl) {
+          try {
+            await sendSaveMyDateHostReadyEmail_(orderId, ensured.publicUrl);
+          } catch (emailErr) {
+            console.warn("[SMD] host summary public email check failed:", {
+              orderId,
+              paymentStatus,
+              error: emailErr?.message || String(emailErr)
+            });
+          }
+        }
       }
+
+     //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
 
       const refreshedOrderSnap = await admin
         .database()
@@ -6351,7 +6374,7 @@ finalAmountMinor
 
 
 /* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-===================== SAVE MY DATE PUBLIC PAGE HELPERS ========================
+================ SAVE MY DATE PUBLIC PAGE / RESPONSE HELPERS ==================
 ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
 
 const SMD_PUBLIC_BASE_URL_ =
@@ -6386,42 +6409,31 @@ function smdDefaultResponseSummary_() {
   };
 }
 
-/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-=================== END SAVE MY DATE PUBLIC PAGE HELPERS ======================
-::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
 
-/* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-================ SAVE MY DATE PUBLIC PAGE / RESPONSE HELPERS ==================
-::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: */
-
-// const SMD_PUBLIC_BASE_URL_ = "https://www.savemysidate.com";
-
-function smdCreatePublicToken_() {
-  return require("crypto").randomBytes(24).toString("hex");
+function smdNormalizePaymentStatus_(value) {
+  return String(value || "").trim().toLowerCase();
 }
 
-function smdBuildPublicViewUrl_(orderId, token) {
-  return `${SMD_PUBLIC_BASE_URL_}/view.html?order=${encodeURIComponent(orderId)}&token=${encodeURIComponent(token)}`;
+function smdIsActivePaymentStatus_(status) {
+  return ["paid", "gifted"].includes(smdNormalizePaymentStatus_(status));
 }
 
-function smdNormalizeAvailabilityAnswer_(value) {
-  const clean = String(value || "").trim().toLowerCase();
+function smdGetOrderActivationStatus_(order, options = {}) {
+  if (options.forceGifted === true) return "gifted";
 
-  if (["yes", "no", "maybe"].includes(clean)) {
-    return clean;
-  }
+  // Backward-compatible: existing code already passes forcePaid:true
+  // from Stripe fulfillment. Keep it working.
+  if (options.forcePaid === true || options.forceActive === true) return "paid";
 
-  return "";
+  return smdNormalizePaymentStatus_(
+    order?.payment?.status ||
+    order?.access?.paymentStatus ||
+    order?.status?.overall ||
+    ""
+  );
 }
 
-function smdDefaultResponseSummary_() {
-  return {
-    yes: 0,
-    no: 0,
-    maybe: 0,
-    total: 0
-  };
-}
+
 
 async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
   const cleanOrderId = smdCleanString_(orderId, 120);
@@ -6443,18 +6455,19 @@ async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
 
   const order = snap.val() || {};
 
-  const paymentStatus = String(
-    options.forcePaid === true ? "paid" : order?.payment?.status || ""
-  ).trim().toLowerCase();
+  //::::::::::::::::::::This makes public-page generation work for both: paid, gifted::::::::::::::::::::::::::
+ const paymentStatus = smdGetOrderActivationStatus_(order, options);
 
-  if (paymentStatus !== "paid") {
+  if (!smdIsActivePaymentStatus_(paymentStatus)) {
     return {
       ok: false,
-      skipped: "not_paid",
+      skipped: "not_paid_or_gifted",
       orderId: cleanOrderId,
       paymentStatus
     };
   }
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
 
   const now = Date.now();
 
@@ -6514,91 +6527,8 @@ async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
 
 
 
-async function ensureSaveMyDatePublicPageForPaidOrder_(orderId, options = {}) {
-  const cleanOrderId = smdCleanString_(orderId, 120);
 
-  if (!cleanOrderId || !cleanOrderId.startsWith("SMD-")) {
-    const err = new Error("Invalid Save My Date order ID.");
-    err.statusCode = 400;
-    throw err;
-  }
 
-  const orderRef = admin.database().ref(`saveMyDateOrders/${cleanOrderId}`);
-  const snap = await orderRef.get();
-
-  if (!snap.exists()) {
-    const err = new Error("Save My Date order not found.");
-    err.statusCode = 404;
-    throw err;
-  }
-
-  const order = snap.val() || {};
-
-  const paymentStatus = String(
-    options.forcePaid === true ? "paid" : order?.payment?.status || ""
-  ).trim().toLowerCase();
-
-  if (paymentStatus !== "paid") {
-    return {
-      ok: false,
-      skipped: "not_paid",
-      orderId: cleanOrderId,
-      paymentStatus
-    };
-  }
-
-  const now = Date.now();
-
-  const existingToken = String(order?.publicPage?.token || "").trim();
-  const publicToken = existingToken || smdCreatePublicToken_();
-  const publicUrl = smdBuildPublicViewUrl_(cleanOrderId, publicToken);
-
-  const existingSummary =
-    order?.responses?.summary && typeof order.responses.summary === "object"
-      ? order.responses.summary
-      : smdDefaultResponseSummary_();
-
-  const summary = {
-    yes: Number(existingSummary.yes || 0),
-    no: Number(existingSummary.no || 0),
-    maybe: Number(existingSummary.maybe || 0),
-    total: Number(existingSummary.total || 0)
-  };
-
-  const ownerUid = String(order.ownerUid || "").trim();
-
-  const updates = {};
-
-  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/enabled`] = true;
-  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/token`] = publicToken;
-  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/url`] = publicUrl;
-  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/createdAt`] =
-    order?.publicPage?.createdAt || now;
-  updates[`saveMyDateOrders/${cleanOrderId}/publicPage/updatedAt`] = now;
-
-  updates[`saveMyDateOrders/${cleanOrderId}/responses/enabled`] = true;
-  updates[`saveMyDateOrders/${cleanOrderId}/responses/summary`] = summary;
-
-  updates[`saveMyDateOrders/${cleanOrderId}/updatedAt`] = now;
-
-  if (ownerUid) {
-    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/publicPageUrl`] =
-      publicUrl;
-    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/responsesTotal`] =
-      summary.total;
-    updates[`saveMyDateOrdersByUid/${ownerUid}/${cleanOrderId}/updatedAt`] = now;
-  }
-
-  await admin.database().ref().update(updates);
-
-  return {
-    ok: true,
-    orderId: cleanOrderId,
-    publicToken,
-    publicUrl,
-    summary
-  };
-}
 
 /* :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ============== END SAVE MY DATE PUBLIC PAGE ENSURE HELPER =====================
@@ -6644,6 +6574,9 @@ async function sendSaveMyDateHostReadyEmail_(orderId, publicUrl) {
   }
 
   const order = snap.val() || {};
+
+  const paymentStatus = smdGetOrderActivationStatus_(order); //::: Make host-ready email wording work for gifted :::
+
   const emailState = String(
     order?.payment?.confirmationEmail?.state || ""
   ).trim().toLowerCase();
@@ -6720,8 +6653,11 @@ async function sendSaveMyDateHostReadyEmail_(orderId, publicUrl) {
   const html = [
     `<p>Hello ${smdEmailEscapeHtml_(hostName)},</p>`,
 
-    `<p>Your Save My Date payment has been received and your page is ready.</p>`,
-
+    paymentStatus === "gifted"  // Make host-ready email wording work for gifted
+      ? `<p>Your Save My Date has been activated as a complimentary gift and your page is ready.</p>`
+      : `<p>Your Save My Date payment has been received and your page is ready.</p>`,
+    //:::::::::::::::::::::::::::::::::
+    
     `<h3>Guest share link</h3>`,
     `<p>Send this link to guests so they can view your Save My Date and respond:</p>`,
     `<p><a href="${smdEmailEscapeHtml_(finalPublicUrl)}">${smdEmailEscapeHtml_(finalPublicUrl)}</a></p>`,
@@ -6919,35 +6855,40 @@ async function fulfillSaveMyDateStripePayment_(session) {
     };
   }
 
-  const existingPaymentStatus = String(order?.payment?.status || "")
-    .trim()
-    .toLowerCase();
+  //:::::::::This prevents Stripe webhook logic from overwriting a manually gifted 
+  // ::::::::::order as paid if an old checkout session exists.::::::::::::
 
-  if (existingPaymentStatus === "paid") {
-    const ensured = await ensureSaveMyDatePublicPageForPaidOrder_(orderId, {
-      forcePaid: true
-    });
+  const existingPaymentStatus = smdGetOrderActivationStatus_(order);
 
-    const emailResult = await sendSaveMyDateHostReadyEmail_(
-      orderId,
-      ensured.publicUrl || ""
-    );
+if (smdIsActivePaymentStatus_(existingPaymentStatus)) {
+  const ensured = await ensureSaveMyDatePublicPageForPaidOrder_(orderId, {
+    forceActive: true
+  });
 
-    console.log("[stripeWebhook][smd] already paid; public page/email ensured:", {
-      orderId,
-      sessionId: session?.id,
-      publicUrl: ensured.publicUrl || "",
-      emailResult
-    });
+  const emailResult = await sendSaveMyDateHostReadyEmail_(
+    orderId,
+    ensured.publicUrl || ""
+  );
 
-    return {
-      ok: true,
-      orderId,
-      alreadyPaid: true,
-      publicUrl: ensured.publicUrl || "",
-      emailResult
-    };
-  }
+  console.log("[stripeWebhook][smd] already active; public page/email ensured:", {
+    orderId,
+    sessionId: session?.id,
+    paymentStatus: existingPaymentStatus,
+    publicUrl: ensured.publicUrl || "",
+    emailResult
+  });
+
+  return {
+    ok: true,
+    orderId,
+    alreadyActive: true,
+    paymentStatus: existingPaymentStatus,
+    publicUrl: ensured.publicUrl || "",
+    emailResult
+  };
+}   
+
+//::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
   const now = Date.now();
   const paymentRef = session?.payment_intent || session?.id || "";
