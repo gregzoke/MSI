@@ -102,7 +102,17 @@ console.log("[BUILD] index.js pdf-support-terminal-failures 2026-06-17 v3");
 const admin = require("firebase-admin");
 const functions = require("firebase-functions");
 const { FieldValue } = require("firebase-admin/firestore");
-const { renderPdfFromUrl_v5 } = require("./renderpdf");
+
+let _renderPdfFromUrlV5Cache = null;
+
+function getRenderPdfFromUrlV5_() {
+  if (!_renderPdfFromUrlV5Cache) {
+    _renderPdfFromUrlV5Cache = require("./renderpdf").renderPdfFromUrl_v5;
+  }
+
+  return _renderPdfFromUrlV5Cache;
+}
+
 const { google } = require("googleapis");
 
 
@@ -267,6 +277,8 @@ async function renderInvitationPdfBuffer({
   // Deterministic proof: does final htmlUrl contain token?
   console.log("[PDF v1.3-step1] htmlUrl_has_token:", htmlUrl.includes("token="));
   console.log("[PDF v1.3-step1] htmlUrl_redacted:", htmlUrl.replace(/token=[^&]+/i, "token=REDACTED"));
+
+  const renderPdfFromUrl_v5 = getRenderPdfFromUrlV5_();
 
   const pdfBuffer = await renderPdfFromUrl_v5(htmlUrl);
   if (!Buffer.isBuffer(pdfBuffer)) throw new Error("renderPdfFromUrl_v5 did not return a Buffer");
@@ -2373,6 +2385,42 @@ async function requireAuthUid(req) {
   return decoded.uid;
 }
 
+
+//Frontend fetch()
+//→ attach X-Firebase-AppCheck
+
+async function requireValidAppCheck_(req) {
+  const appCheckToken = String(
+    req.get?.("X-Firebase-AppCheck") ||
+    req.headers["x-firebase-appcheck"] ||
+    ""
+  ).trim();
+
+  if (!appCheckToken) {
+    const err = new Error("Missing App Check token");
+    err.statusCode = 401;
+    throw err;
+  }
+
+  try {
+    const decoded = await admin.appCheck().verifyToken(appCheckToken);
+
+  console.log("[AppCheck] HTTP token verified", {
+    appId: decoded.appId || null,
+    alreadyConsumed: decoded.alreadyConsumed || false,
+  });
+
+    return decoded;
+  } catch (err) {
+    const e = new Error("Invalid App Check token");
+    e.statusCode = 403;
+    e.cause = err;
+    throw e;
+  }
+}
+
+// :::::::::::::::::::::END::::::::::::::::::::::::::::::
+
 /* ============================================================
    SAVE MY DATE - ORDER CREATION
    Product: savemydate
@@ -2582,6 +2630,8 @@ exports.createSaveMyDateOrder = onRequestV2(
 
    
     try {
+      await requireValidAppCheck_(req);
+
       const authUser = await requireAuthUserForSmd_(req);
       const payload = req.body || {};
 
@@ -2632,14 +2682,21 @@ exports.createSaveMyDateOrder = onRequestV2(
         orderId: order.orderId,
         order
       });
-    } catch (err) {
-      console.error("[SMD] createSaveMyDateOrder failed:", err);
 
-      return res.status(err.statusCode || 500).json({
+      } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
+
+      console.error("[SMD] createSaveMyDateOrder failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         ok: false,
         error: err?.message || "Internal error."
       });
     }
+
   }
 );
 
@@ -2751,6 +2808,8 @@ exports.createSaveMyDateCheckoutSession = onRequestV2(
 
     
     try {
+       await requireValidAppCheck_(req);
+
       const authUser = await requireAuthUserForSmd_(req);
       const body = req.body || {};
 
@@ -2851,14 +2910,21 @@ exports.createSaveMyDateCheckoutSession = onRequestV2(
         checkoutUrl: session.url,
         url: session.url
       });
-    } catch (err) {
-      console.error("[SMD] createSaveMyDateCheckoutSession failed:", err);
+    
+      } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
 
-      return res.status(err.statusCode || 500).json({
+      console.error("[SMD] createSaveMyDateCheckoutSession failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         ok: false,
         error: err?.message || "Internal error."
       });
     }
+
   }
 );
 
@@ -2888,6 +2954,7 @@ exports.getSaveMyDatePublicOrder = onRequestV2(
 
     
     try {
+      await requireValidAppCheck_(req);
       const body = req.body || {};
 
       const orderId = smdCleanString_(body.orderId, 120);
@@ -2956,9 +3023,14 @@ exports.getSaveMyDatePublicOrder = onRequestV2(
         }
       });
     } catch (err) {
-      console.error("[SMD] getSaveMyDatePublicOrder failed:", err);
+      const status = Number(err?.statusCode || err?.status || 500);
 
-      return res.status(err.statusCode || 500).json({
+      console.error("[SMD] getSaveMyDatePublicOrder failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         ok: false,
         error: err?.message || "Internal error."
       });
@@ -2991,6 +3063,8 @@ exports.submitSaveMyDateResponse = onRequestV2(
 
     
     try {
+      await requireValidAppCheck_(req);
+
       const body = req.body || {};
 
       const orderId = smdCleanString_(body.orderId, 120);
@@ -3136,9 +3210,14 @@ exports.submitSaveMyDateResponse = onRequestV2(
         summary: nextSummary
       });
     } catch (err) {
-      console.error("[SMD] submitSaveMyDateResponse failed:", err);
+      const status = Number(err?.statusCode || err?.status || 500);
 
-      return res.status(err.statusCode || 500).json({
+      console.error("[SMD] submitSaveMyDateResponse failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         ok: false,
         error: err?.message || "Internal error."
       });
@@ -3171,6 +3250,7 @@ exports.getSaveMyDateHostSummary = onRequestV2(
 
     
     try {
+      await requireValidAppCheck_(req);
       const authUser = await requireAuthUserForSmd_(req);
       const body = req.body || {};
       const orderId = smdCleanString_(body.orderId, 120);
@@ -3282,10 +3362,15 @@ exports.getSaveMyDateHostSummary = onRequestV2(
           latest: responses.reverse()
         }
       });
-    } catch (err) {
-      console.error("[SMD] getSaveMyDateHostSummary failed:", err);
+     } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
 
-      return res.status(err.statusCode || 500).json({
+      console.error("[SMD] getSaveMyDateHostSummary failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         ok: false,
         error: err?.message || "Internal error."
       });
@@ -3312,10 +3397,26 @@ function nowTs() {
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 // NEW: server-side section1 renderer (Puppeteer)
 // npm i puppeteer-core @sparticuz/chromium
-const chromium = require("@sparticuz/chromium");
-const puppeteer = require("puppeteer-core");
+let _chromiumCache = null;
+let _puppeteerCache = null;
 
+function getPuppeteerDeps_() {
+  if (!_chromiumCache) {
+    _chromiumCache = require("@sparticuz/chromium");
+  }
+
+  if (!_puppeteerCache) {
+    _puppeteerCache = require("puppeteer-core");
+  }
+
+  return {
+    chromium: _chromiumCache,
+    puppeteer: _puppeteerCache,
+  };
+}
 async function renderSection1PngBase64FromInvite_(inviteUrl) {
+  const { chromium, puppeteer } = getPuppeteerDeps_();
+
   const browser = await puppeteer.launch({
     args: chromium.args,
     defaultViewport: { width: 1100, height: 1500, deviceScaleFactor: 1 },
@@ -3711,6 +3812,8 @@ exports.submitAgentPromoRequest = functionsV1
     }
 
     try {
+      await requireValidAppCheck_(req);
+
       const fullName = String(req.body?.fullName || "").trim();
       const email = String(req.body?.email || "").trim().toLowerCase();
       const phone = String(req.body?.phone || "").trim();
@@ -3812,9 +3915,15 @@ exports.submitAgentPromoRequest = functionsV1
           ? "Agent promo request submitted."
           : "Request saved, but support email failed."
       });
-    } catch (err) {
-      console.error("[agent-request] submit failed:", err);
-      return res.status(500).json({
+        } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
+
+      console.error("[agent-request] submit failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         error: err?.message || "Internal error."
       });
     }
@@ -3824,7 +3933,9 @@ exports.submitAgentPromoRequest = functionsV1
 // Load one agent promo request for admin review.
 // This avoids direct client RTDB reads and keeps admin access enforced in backend.
 exports.getAgentPromoRequest = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1" ,
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens. 
+  },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -3865,7 +3976,10 @@ exports.getAgentPromoRequest = onCall(
 // Reviewing => marks request reviewing with review metadata only.
 // accessScopes is NOT written directly; the existing agentAccounts trigger derives AGENT-PORTAL automatically.
 exports.reviewAgentPromoRequest = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+  },
+ 
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -5540,7 +5654,9 @@ exports.createTicketCheckoutSession = onRequestV2(
       return res.status(405).json({ error: "Method not allowed." });
     }
 
-    try {
+     try {
+      await requireValidAppCheck_(req);
+
       const uid = await requireAuthUid(req);
       const ticketId = String(req.body?.ticketId || "").trim();
 
@@ -5711,9 +5827,15 @@ exports.createTicketCheckoutSession = onRequestV2(
         checkoutSessionId: session.id,
         url: session.url,
       });
-    } catch (err) {
-      console.error("[createTicketCheckoutSession] failed:", err);
-      return res.status(500).json({
+     } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
+
+      console.error("[createTicketCheckoutSession] failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         error: err?.message || "Internal error.",
       });
     }
@@ -5909,6 +6031,9 @@ exports.createScannerCheckoutSession = onRequestV2(
     }
 
     try {
+
+      await requireValidAppCheck_(req);
+
       const uid = await requireAuthUid(req);
 
       const authUser = await admin.auth().getUser(uid).catch(() => null);
@@ -6132,9 +6257,15 @@ exports.createScannerCheckoutSession = onRequestV2(
         checkoutSessionId: session.id,
         url: session.url,
       });
-    } catch (err) {
-      console.error("[createScannerCheckoutSession] failed:", err);
-      return res.status(500).json({
+        } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
+
+      console.error("[createScannerCheckoutSession] failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         error: err?.message || "Internal error.",
       });
     }
@@ -7773,6 +7904,8 @@ async function getTicketForEditHandler_(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
   try {
+    await requireValidAppCheck_(req);
+
     const uid = await requireAuthUid(req);
     const { ticketId } = req.body || {};
     const clean = String(ticketId || "").trim();
@@ -7786,8 +7919,17 @@ async function getTicketForEditHandler_(req, res) {
     }
 
     return res.status(200).json({ ok: true, ticket });
-  } catch (e) {
-    return res.status(401).json({ error: e?.message || "Unauthorized" });
+   } catch (e) {
+    const status = Number(e?.statusCode || e?.status || 401);
+
+    console.error("[getTicketForEdit] blocked:", {
+      status,
+      error: e?.message || String(e),
+    });
+
+    return res.status(status).json({
+      error: e?.message || "Unauthorized",
+    });
   }
 }
 
@@ -7810,6 +7952,8 @@ async function updateTicketFromEditorHandler_(req, res) {
   if (req.method !== "POST") return res.status(405).json({ error: "Method Not Allowed" });
 
   try {
+    await requireValidAppCheck_(req);
+
     const uid = await requireAuthUid(req);
 
     const { ticketId, payload } = req.body || {};
@@ -7866,8 +8010,8 @@ async function updateTicketFromEditorHandler_(req, res) {
     await createOrUpdateTicketRecordFromPayload(clean, payload);
 
     return res.status(200).json({ ok: true, ticketId: clean });
-  } catch (e) {
-    const status = Number(e?.status || 0);
+    } catch (e) {
+    const status = Number(e?.statusCode || e?.status || 401);
 
     if (status === 409 || e?.code === "commercially_locked_ticket") {
       return res.status(409).json({
@@ -7879,7 +8023,16 @@ async function updateTicketFromEditorHandler_(req, res) {
       });
     }
 
-    return res.status(401).json({ error: e?.message || "Unauthorized" });
+    console.error("[updateTicketFromEditor] blocked:", {
+      status,
+      code: e?.code || null,
+      error: e?.message || String(e),
+    });
+
+    return res.status(status).json({
+      ok: false,
+      error: e?.message || "Unauthorized",
+    });
   }
 }
 
@@ -7913,9 +8066,13 @@ async function deleteTicketHandler_(req, res) {
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
-  try {
+   try {
+    await requireValidAppCheck_(req);
+
     const authHeader = String(req.headers.authorization || "");
+
     const m = authHeader.match(/^Bearer\s+(.+)$/i);
+
     const idToken = m ? m[1] : "";
     if (!idToken) {
       return res.status(401).json({ error: "Missing Authorization Bearer token" });
@@ -7992,9 +8149,17 @@ async function deleteTicketHandler_(req, res) {
     }
 
     return res.status(200).json({ ok: true, alreadyDeleted, emailSent: shouldSend });
-  } catch (err) {
-    console.error("[deleteTicket] error:", err);
-    return res.status(500).json({ error: String(err?.message || err) });
+      } catch (err) {
+    const status = Number(err?.statusCode || err?.status || 500);
+
+    console.error("[deleteTicket] error:", {
+      status,
+      error: err?.message || String(err),
+    });
+
+    return res.status(status).json({
+      error: String(err?.message || err),
+    });
   }
 }
 
@@ -8529,7 +8694,9 @@ exports.startPdfJobV2 = onRequestV2(
   async (req, res) => {
     if (applyCors_(req, res)) return;
 
-    try {
+        try {
+      await requireValidAppCheck_(req);
+
       const { ticketId, guestNames } = req.body || {};
       if (!ticketId) return res.status(400).json({ error: "ticketId required" });
 
@@ -8916,11 +9083,23 @@ exports.startPdfJobV2 = onRequestV2(
           nextRunAt,
         },
       });
-    } catch (e) {
-      // Important: requireAuthUid throws -> this returns 403/401 style responses, not "Invalid token"
+        } catch (e) {
+      const status = Number(e?.statusCode || e?.status || 0);
       const msg = String(e?.message || e);
-      if (msg.includes("Missing Authorization")) return res.status(401).json({ error: msg });
-      if (msg.includes("Invalid auth token")) return res.status(401).json({ error: msg });
+
+      if (status === 401 || status === 403) {
+        return res.status(status).json({ error: msg });
+      }
+
+      // Important: requireAuthUid throws -> this returns 401-style responses, not "Invalid token"
+      if (msg.includes("Missing Authorization")) {
+        return res.status(401).json({ error: msg });
+      }
+
+      if (msg.includes("Invalid auth token")) {
+        return res.status(401).json({ error: msg });
+      }
+
       console.log("[startPdfJobV2] error:", e?.stack || msg);
       return res.status(500).json({ error: msg });
     }
@@ -10675,7 +10854,8 @@ async function resolveTemplatePathOnServer(templateId, group) {
 
 /* =========================== mergeAndPublishV2 =========================== */
 // 1) Shared handler (paste your existing Gen1 body inside, unchanged)
-async function mergeAndPublishHandler_(req, res) {
+
+  async function mergeAndPublishHandler_(req, res) {
 
   const { preflightHandled } = setCors(req, res);
   if (preflightHandled) return;
@@ -10684,12 +10864,13 @@ async function mergeAndPublishHandler_(req, res) {
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
-  const ctype = (req.get("content-type") || "").toLowerCase();
-  if (!ctype.includes("application/json")) {
-    return res.status(400).json({ error: "Use application/json" });
-  }
-
   try {
+    await requireValidAppCheck_(req); // this makes the function reject requests that do not include a valid: X-Firebase-AppCheck header, before the function does any real work.
+
+    const ctype = (req.get("content-type") || "").toLowerCase();
+    if (!ctype.includes("application/json")) {
+      return res.status(400).json({ error: "Use application/json" });
+    }  
     // ---------- AUTH (REQUIRED) ----------
     const authHeader = String(req.headers.authorization || "");
     const m = authHeader.match(/^Bearer\s+(.+)$/i);
@@ -11024,12 +11205,21 @@ async function mergeAndPublishHandler_(req, res) {
       sourcePath,
       invitationToken: invitationToken || null,
     });
-  } catch (err) {
-    console.error("[mergeAndPublishV2] Error:", err);
-    return res.status(500).json({ error: err?.message || "Internal server error" });
+  
+
+   } catch (err) {
+    const status = Number(err?.statusCode || err?.status || 500);
+
+    console.error("[mergeAndPublishV2] Error:", {
+      status,
+      error: err?.message || String(err),
+    });
+
+    return res.status(status).json({
+      error: err?.message || "Internal server error",
+    });
   }
 }
-
 
 // 3) Gen2 sibling (new name)
 exports.mergeAndPublishV2 = onRequestV2(
@@ -11242,7 +11432,9 @@ async function submitTicketIdempotentHandler_(req, res) {
     return res.status(405).json({ error: "Method Not Allowed" });
   }
 
-  try {
+   try {
+    await requireValidAppCheck_(req);
+
     const { idempotencyKey, payload } = req.body || {};
     if (!idempotencyKey || String(idempotencyKey).length < 16) {
       console.warn("[submitTicketIdempotent] Bad idempotencyKey:", idempotencyKey);
@@ -11317,9 +11509,17 @@ async function submitTicketIdempotentHandler_(req, res) {
       ticketId,
     });
 
-  } catch (err) {
-    console.error("[submitTicketIdempotent] ERROR:", err);
-    return res.status(500).json({ error: String(err?.message || err || "Unknown error") });
+    } catch (err) {
+    const status = Number(err?.statusCode || err?.status || 500);
+
+    console.error("[submitTicketIdempotent] ERROR:", {
+      status,
+      error: err?.message || String(err),
+    });
+
+    return res.status(status).json({
+      error: String(err?.message || err || "Unknown error"),
+    });
   }
 }
 
@@ -11764,7 +11964,10 @@ exports.saveLatestNewsAndNotify = onRequest(
         return res.status(405).json({ error: "Method not allowed" });
       }
 
+      await requireValidAppCheck_(req);
+
       const authHeader = String(req.headers.authorization || "");
+
       const match = authHeader.match(/^Bearer\s+(.+)$/i);
       if (!match) {
         return res.status(401).json({ error: "Missing bearer token" });
@@ -11849,9 +12052,15 @@ exports.saveLatestNewsAndNotify = onRequest(
         ticketId,
         notified
       });
-    } catch (err) {
-      console.error("[saveLatestNewsAndNotify] failed:", err);
-      return res.status(500).json({
+        } catch (err) {
+      const status = Number(err?.statusCode || err?.status || 500);
+
+      console.error("[saveLatestNewsAndNotify] failed:", {
+        status,
+        error: err?.message || String(err),
+      });
+
+      return res.status(status).json({
         error: err?.message || "Unknown error"
       });
     }
@@ -11889,7 +12098,9 @@ function canManageRoles(request) {
 }
 
 exports.setUserRole = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -12788,7 +12999,9 @@ function buildCheckinKey_(token, scannedGuestName = "") {
 // VALIDATE QR CHECK-IN
 // ======================================================================================
 exports.validateQrCheckin = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -12986,7 +13199,9 @@ exports.validateQrCheckin = onCall(
 
 
 exports.confirmQrCheckin = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -13226,7 +13441,9 @@ exports.confirmQrCheckin = onCall(
 );
 
 exports.lookupTicketForStaff = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -13331,7 +13548,9 @@ exports.lookupTicketForStaff = onCall(
 );
 
 exports.createScannerInvite = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -13506,7 +13725,9 @@ exports.createScannerInvite = onCall(
 );
 
 exports.acceptScannerInvite = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -13610,7 +13831,9 @@ exports.acceptScannerInvite = onCall(
 );
 
 exports.revokeScannerDelegate = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -13765,7 +13988,9 @@ async function buildHostScanSummary_(db, ownerUid, limit = 20) {
 
 
 exports.listScannerDelegates = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "You must be signed in.");
@@ -14019,7 +14244,9 @@ function buildScannerInviteAcceptUrl_(inviteId) {
 
 
 exports.getScannerInvitePublic = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1",
+    enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
+   },
   async (request) => {
     const data = request.data || {};
     const inviteId = String(data.inviteId || "").trim();
