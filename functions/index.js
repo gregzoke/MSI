@@ -14296,3 +14296,151 @@ exports.getScannerInvitePublic = onCall(
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 //:::::::::::::::::::::::::::::::::::::::::SCANNER SOLUTION:::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+
+function setClientErrorReportCors_(req, res) {
+  const origin = String(req.headers.origin || "").trim();
+
+  const allowedOrigins = new Set([
+    "https://www.savemysidate.com",
+    "https://savemysidate.com",
+    "https://savemysidate-721a9.web.app",
+    "https://savemysidate-721a9.firebaseapp.com",
+
+    "https://savemysidate-dev.web.app",
+
+    "https://www.myspecialinvitation.com",
+    "https://myspecialinvitation.com",
+    "https://myspecialinvitation-1c8dd.web.app",
+    "https://myspecialinvitation-1c8dd.firebaseapp.com",
+
+    "https://myspecialinvitation-dev.web.app"
+  ]);
+
+  if (allowedOrigins.has(origin)) {
+    res.set("Access-Control-Allow-Origin", origin);
+  }
+
+  res.set("Vary", "Origin");
+  res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.set(
+    "Access-Control-Allow-Headers",
+    "Content-Type, X-Firebase-AppCheck"
+  );
+  res.set("Access-Control-Max-Age", "3600");
+
+  return allowedOrigins.has(origin);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+/**
+ * This stores the incident in RTDB and logs it in Cloud Functions.
+
+Alerting options
+
+After storing the report, you have three options:
+
+Option 1: Cloud Logging alert on "[CLIENT_ERROR_REPORT]"
+Option 2: Send an admin email from reportClientError
+Option 3: Send Slack/Telegram/WhatsApp notification later
+
+The quickest is Cloud Logging alert.
+
+Set an alert for logs containing:
+
+CLIENT_ERROR_REPORT
+firebase_client_api_blocked
+securetoken.googleapis.com
+API_KEY_SERVICE_BLOCKED
+
+Then route it to your email.
+ * 
+ */
+
+
+exports.reportClientError = onRequest(
+  {
+    region: "europe-west1"
+  },
+  async (req, res) => {
+    const originAllowed = setClientErrorReportCors_(req, res);
+
+    if (req.method === "OPTIONS") {
+      return res.status(originAllowed ? 204 : 403).send("");
+    }
+
+    if (!originAllowed) {
+      return res.status(403).json({
+        ok: false,
+        error: "Origin not allowed"
+      });
+    }
+
+    try {
+      if (req.method !== "POST") {
+        return res.status(405).json({
+          ok: false,
+          error: "Method not allowed"
+        });
+      }
+
+      const body = req.body || {};
+      const message = String(body.message || "").slice(0, 2000);
+      const href = String(body.href || "").slice(0, 1000);
+      const origin = String(body.origin || "").slice(0, 300);
+      const app = String(body.app || "unknown").slice(0, 80);
+      const source = String(body.source || "unknown").slice(0, 120);
+      const userAgent = String(body.userAgent || "").slice(0, 500);
+
+      const important =
+        /api_key_service_blocked/i.test(message) ||
+        /requests-to-this-api/i.test(message) ||
+        /securetoken\.googleapis\.com/i.test(message) ||
+        /identitytoolkit\.googleapis\.com/i.test(message) ||
+        /firebaseinstallations\.googleapis\.com/i.test(message) ||
+        /firebaseappcheck\.googleapis\.com/i.test(message);
+
+      if (!important) {
+        return res.status(204).send("");
+      }
+
+      const now = Date.now();
+
+      await admin.database().ref(`clientErrorReports/${now}`).set({
+        app,
+        source,
+        message,
+        href,
+        origin,
+        userAgent,
+        createdAt: now,
+        severity: "high",
+        category: "firebase_client_api_blocked"
+      });
+
+      console.error("[CLIENT_ERROR_REPORT]", {
+        app,
+        source,
+        origin,
+        href,
+        message
+      });
+
+      return res.status(200).json({ ok: true });
+    } catch (err) {
+      console.error("[reportClientError] failed:", err);
+      return res.status(500).json({ ok: false });
+    }
+  }
+);

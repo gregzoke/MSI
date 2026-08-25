@@ -10,11 +10,56 @@
 </head>
 <body>
   <main class="smd-page">
+    
     <section class="smd-card smd-login-card">
-      <h1>Save My Date</h1>
-      <p class="smd-muted">Login with your MySpecialInvitation account.</p>
+         <!-- <h1>Save My Date</h1> -->
+       <p class="smd-muted">MSI account is required</p>
 
-      <form id="smdLoginForm" class="smd-form">
+<p>
+  <a href="https://www.myspecialinvitation.com/login.html">SignUp</a>
+  and come back here (if you don't have one)
+</p>
+
+<!-- Save My Date User Guide -->
+<div class="smd-guide-panel">
+  <div class="smd-guide-title">
+    How to use Save My Date
+  </div>
+
+  <div class="smd-guide-controls">
+    <label for="smdGuideLanguage">
+      User Guide
+    </label>
+
+    <select
+      id="smdGuideLanguage"
+      class="smd-guide-select"
+      aria-label="Select User Guide language"
+    >
+      <option value="en">English</option>
+      <option value="it">Italiano</option>
+      <option value="fr">Français</option>
+      <option value="es">Español</option>
+      <option value="de">Deutsch</option>
+      <option value="ja">日本語</option>
+      <option value="ru">Русский</option>
+      <option value="sw">Kiswahili</option>
+      <option value="zh">中文</option>
+      <option value="ar">العربية</option>
+      <option value="he">עברית</option>
+    </select>
+
+    <button
+      id="smdOpenGuideBtn"
+      class="smd-guide-btn"
+      type="button"
+    >
+      Open Guide
+    </button>
+  </div>
+</div>
+
+<form id="smdLoginForm" class="smd-form">
         <label for="smdEmail">Email</label>
         <input id="smdEmail" type="email" autocomplete="email" required />
 
@@ -65,5 +110,10 @@
       }
     });
   </script>
+
+   <script type="module" src="/modules/smd-error-reporter.js"></script>
+  <script type="module" src="/modules/smd-user-guide.js"></script>
+ 
+  
 </body>
 </html>
