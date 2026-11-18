@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        .table {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            max-width: 100%;
+        }
+        .row {
+            display: flex;
+            flex-wrap: wrap;
+        }
+        .cell {
+            flex: 1;
+            min-width: 100px;
+            border: 0px solid #000;
+            padding: 8px;
+            text-align: center;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        /* Special styling for the image cell */
+        .cell-with-image {
+            height: 200px; /* Fixed height (adjust as needed) */
+            overflow: hidden; /* Ensures image doesn't spill out */
+        }
+        .cell img {
+            width: 100%; /* Fills the container width */
+            height: 100%; /* Fills the container height */
+            object-fit: cover; /* Crop to fit while keeping aspect ratio */
+            object-position: center; /* Centers the cropped area */
+        }
+        /* Stack cells vertically on small screens */
+        @media (max-width: 600px) {
+            .row {
+                flex-direction: column;
+            }
+            .cell {
+                min-width: 100%;
+            }
+            .cell-with-image {
+                height: 150px; /* Smaller height on mobile */
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="table">
+        <!-- Row 1 -->
+        <div class="row">
+            <div class="cell">Row 1, Column 1</div>
+            <div class="cell">Row 1, Column 2</div>
+            <div class="cell">Row 1, Column 3</div>
+        </div>
+        <!-- Row 2 -->
+        <div class="row">
+            <div class="cell">Row 2, Column 1</div>
+            <div class="cell cell-with-image">
+                <img src="https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FHmPgLinkImgs%2FCprtCorrected%2Fcorporate-events-invitations.jpg?alt=media&token=3687a4af-5627-49b6-a880-b0c0af1c5ed6"> 
+            </div>
+            <div class="cell">Row 2, Column 3</div>
+        </div>
+        <!-- Row 3 -->
+        <div class="row">
+            <div class="cell">Row 3, Column 1</div>
+            <div class="cell">Row 3, Column 2</div>
+            <div class="cell">Row 3, Column 3</div>
+        </div>
+    </div>
+</body>
+</html>

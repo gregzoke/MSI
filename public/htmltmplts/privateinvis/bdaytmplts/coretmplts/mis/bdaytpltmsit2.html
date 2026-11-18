@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+
+    body {
+      overflow: hidden;
+    }
+
+    .invite-shell {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .bg-layer-1,
+    .bg-layer-2 {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+
+    .bg-layer-1 {
+      background-image: url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/bday/bday-write-5.png');
+      z-index: 0;
+    }
+
+    .bg-layer-2 {
+      background-image: url('');
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0.78;
+    }
+
+    .content {
+      position: relative;
+      z-index: 2;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      box-sizing: border-box;
+    }
+
+    .split-shell {
+      width: 100%;
+      max-width: 1180px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      align-items: center;
+      gap: 36px;
+    }
+
+    .hero-side,
+    .accent-side {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 320px;
+    }
+
+    .hero-wrap {
+      width: 100%;
+      max-width: 100%;
+      text-align: center;
+    }
+
+    .hero-wrap img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+      border-radius: 18px;
+      box-shadow: 0 10px 35px rgba(0,0,0,0.20);
+      border: 8px solid rgba(255,255,255,0.75);
+    }
+
+    .hero-wrap h1,
+    .hero-wrap h2,
+    .hero-wrap h3,
+    .hero-wrap h4,
+    .hero-wrap h5,
+    .hero-wrap h6,
+    .hero-wrap p {
+      margin-left: auto;
+      margin-right: auto;
+      text-align: center;
+      max-width: min(80%, 760px);
+      overflow-wrap: break-word;
+      line-height: 1.15;
+    }
+
+.accent-box {
+  width: 70%;
+  min-height: 320px;
+  height: auto;
+
+  padding: 28px 22px;
+  box-sizing: border-box;
+
+  border-radius: 58px;
+  background: rgb(248, 245, 228);
+  opacity: 1;
+  box-shadow: 0 8px 24px rgba(75, 146, 209, 0.4);
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+
+  overflow: visible;
+}.accent-box h1,
+.accent-box h2,
+.accent-box h3,
+.accent-box h4,
+.accent-box h5,
+.accent-box h6,
+.accent-box p,
+.accent-box span {
+  margin-left: auto;
+  margin-right: auto;
+  text-align: center;
+
+  max-width: 100%;
+  line-height: 1.35;
+
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.accent-text-group {
+  width: 100%;
+  max-width: 100%;
+  text-align: center;
+}
+
+.accent-text-group h3 {
+  margin: 0.35em auto;
+}.accent-text-group {
+  width: 100%;
+  max-width: 100%;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  gap: 0.45em;
+
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.accent-text-group h3 {
+  width: 100%;
+  max-width: 100%;
+
+  margin: 0;
+  padding: 0;
+
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+
+  line-height: 1.35;
+}
+
+/* ADD HERE */
+.accent-text-group h2 {
+  color: #0563a6d9;
+}
+
+    .layout-center .hero-side { order: 2; }
+    .layout-left .accent-side { order: 2; }
+
+    
+@media (max-width: 768px) {
+  html,
+  body {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  body {
+    overflow-y: auto;
+  }
+
+  .invite-shell {
+    min-height: 100svh;
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+
+  .content {
+    min-height: 100svh;
+    height: auto;
+    padding: 18px;
+    overflow: visible;
+  }
+
+  .split-shell {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .hero-side,
+  .accent-side {
+    min-height: auto;
+  }
+
+  .hero-wrap {
+    width: 90%;
+  }
+
+  .hero-wrap img {
+    max-height: 48svh;
+  }
+
+  .accent-box {
+  width: 92%;
+
+  min-height: 240px;
+  height: auto;
+  max-height: none;
+
+  padding: 28px 20px;
+  border-radius: 42px;
+
+  overflow: visible;
+  box-sizing: border-box;
+
+  .accent-text-group h3 {
+    font-size: clamp(18px, 5vw, 24px);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+}
+
+  .hero-wrap h1,
+  .hero-wrap h2,
+  .hero-wrap h3,
+  .hero-wrap h4,
+  .hero-wrap h5,
+  .hero-wrap h6,
+  .hero-wrap p,
+  .accent-box h1,
+.accent-box h2,
+.accent-box h3,
+.accent-box h4,
+.accent-box h5,
+.accent-box h6,
+.accent-box p,
+.accent-box span {
+  max-width: 100%;
+  line-height: 1.35;
+
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+}
+
+
+
+
+
+  </style>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+  font-family: 'Great Vibes', cursive;
+  font-size: 22px;
+}
+</style>
+</head>
+<body class="layout-left">
+  <div class="invite-shell">
+    <div class="bg-layer-1"></div>
+    <div class="bg-layer-2"></div>
+
+    <div class="content">
+      <div class="split-shell">
+        <div class="hero-side">
+          <div class="hero-wrap hero-main">
+            <img src="https://www.myspecialinvitation.com/img/prvt/bday/bday-ck3.png" alt="Invitation image" />
+          </div>
+        </div>
+
+        <div class="accent-side">
+            <div class="accent-box accent-soft">
+          <div class="accent-text-group">
+          <h2>{{tplIrequestText}}</h2>
+          </div>
+        </div>     
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

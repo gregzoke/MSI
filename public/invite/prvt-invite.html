@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Invitation – Private</title>
+
+  <!-- ADD: Site favicon -->
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+<link rel="icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 0;
+      background: #faf7f2;
+      color: #333;
+    }
+    .page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 1.5rem;
+    }
+    header {
+      text-align: center;
+      margin-bottom: 1.5rem;
+    }
+    #inviteTitle {
+      font-size: 1.7rem;
+      margin: 0.5rem 0 0.25rem;
+    }
+    #inviteSubtitle {
+      font-size: 0.95rem;
+      color: #666;
+      margin: 0;
+    }
+    .cover {
+      position: relative;
+      margin: 1rem 0 2rem;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #ddd;
+      min-height: 220px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .cover-fallback {
+      padding: 2rem;
+      text-align: center;
+      font-size: 1.1rem;
+      color: #555;
+    }
+    .content-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr);
+      gap: 1.5rem;
+    }
+    .card {
+      background: #fff;
+      border-radius: 14px;
+      padding: 1rem 1.25rem;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.04);
+      margin-bottom: 1rem;
+    }
+    .card h2 {
+      margin-top: 0;
+      font-size: 1.1rem;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: #777;
+    }
+
+    .latest-news-card {
+      margin-top: 1.5rem;
+      text-align: center;
+    }
+
+    .latest-news-card h2 {
+      margin-bottom: 0.5rem;
+    }
+
+    .latest-news-card p {
+      margin: 0;
+      font-size: 0.95rem;
+      color: #555;
+    }
+
+    .story-text {
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+    .event {
+      margin-bottom: 1rem;
+    }
+    .event-title {
+      font-weight: 600;
+      font-size: 1rem;
+      margin-bottom: 0.25rem;
+    }
+    .event-meta {
+      font-size: 0.95rem;
+      color: #555;
+    }
+    .event-meta span {
+      display: inline-block;
+      margin-right: 0.25rem;
+    }
+    .event-comment {
+      margin-top: 0.3rem;
+      font-size: 0.9rem;
+      color: #666;
+    }
+
+    #inviteMain.blurred {
+      filter: blur(4px);
+      pointer-events: none;
+    }
+
+    #inviteFrameWrapper {
+  position: relative;
+}
+
+/* The card has overflow:hidden; keep that so shield clips with rounded corners */
+.card {
+  overflow: hidden; /* you already have inline overflow hidden; this is safer */
+}
+
+/* ✅ Shield exists and covers the iframe rectangle */
+#iframeClickShield {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+
+  /* Leave a narrow lane for iframe scrollbar */
+  right: 18px;
+
+  background: transparent;
+  pointer-events: auto;
+
+  /* iOS/Safari: reduce image callout behavior */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+
+
+    /* Optional: make the banner more visible */
+#inviteLockBanner {
+  margin-top: 1rem;
+}
+
+    .side-card p {
+      margin: 0.25rem 0;
+      font-size: 0.95rem;
+    }
+    .actions {
+      margin-top: 1.5rem;
+      text-align: center;
+    }
+    .btn {
+      display: inline-block;
+      padding: 0.55rem 1.3rem;
+      border-radius: 999px;
+      border: none;
+      cursor: pointer;
+      font-size: 0.95rem;
+      text-decoration: none;
+      background: #222;
+      color: #fff;
+    }
+
+    /* Blur / lock styling */
+    .invitation-locked {
+      filter: blur(5px);
+      pointer-events: none;
+      user-select: none;
+      position: relative;
+    }
+    .lock-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+    }
+    .lock-overlay-message {
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      padding: 0.75rem 1.5rem;
+      border-radius: 999px;
+      font-size: 0.9rem;
+    }
+    .lock-banner {
+      background: #fff2e0;
+      border: 1px solid #ffd3a0;
+      padding: 0.5rem 0.75rem;
+      text-align: center;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      margin-bottom: 1rem;
+      color: #8a5600;
+    }
+    .lock-banner strong {
+      font-weight: 600;
+    }
+
+    .error {
+  max-width: 600px;
+  margin: 3rem auto;
+  text-align: center;
+  color: #555;
+}
+
+.error-card {
+  background: #fff;
+  border-radius: 14px;
+  padding: 1.5rem 1.75rem;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.06);
+}
+
+.error-icon {
+  font-size: 2.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.error-title {
+  margin: 0.5rem 0;
+  font-size: 1.3rem;
+  font-weight: 600;
+}
+
+.error-text {
+  margin: 0.5rem 0;
+  font-size: 0.95rem;
+}
+
+.error-hint {
+  margin-top: 0.75rem;
+  font-size: 0.9rem;
+  color: #777;
+}
+
+
+    .event-block {
+  margin-bottom: 1.5rem;
+  padding: 1rem 1.25rem;
+  border-radius: 0.75rem;
+  background: #f8f9fa;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+
+.event-block .evt-date,
+.event-block .evt-location,
+.event-block .evt-comment {
+  font-size: 0.95rem;
+  margin-bottom: 0.15rem;
+}
+
+.event-block .evt-map {
+  display: inline-block;
+  margin-top: 0.35rem;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Bold label + small gap before the value */
+.evt-type::before,
+.evt-date::before,
+.evt-location::before,
+.evt-comment::before {
+  font-weight: 700;
+  margin-inline-end: 0.25rem;
+}
+
+/* Specific label texts */
+.evt-type::before {
+  content: var(--invite-label-type, "Type:");
+}
+
+.evt-date::before {
+  content: var(--invite-label-date-time, "Date-Time:");
+}
+
+/* This will appear before the whole address line */
+.evt-location::before {
+  content: var(--invite-label-address, "Address:");
+}
+
+/* Before the comment text */
+.evt-comment::before {
+  content: var(--invite-label-comment, "Comment:");
+}
+
+/* ==== COPY / CONTEXT-MENU PROTECTION (viewer level) ==== */
+
+/* Make copying harder on the whole invitation viewer area */
+#pageRoot {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+
+/* Print: hide everything and show only the blocker message */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #printBlocker,
+  #printBlocker * {
+    visibility: visible !important;
+    display: block !important;
+  }
+
+  #printBlocker {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    max-width: 420px;
+    padding: 2rem;
+    text-align: center;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #fff;
+    border-radius: 1rem;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+  }
+}
+
+  /* Default: this message is hidden on screen */
+  #printBlocker {
+    display: none;
+  }
+
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.9);
+  display: none;           /* ✅ default hidden */
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+
+.loading-box {
+  text-align: center;
+  padding: 1.5rem 2rem;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.loading-box p {
+  margin-top: 0.75rem;
+  font-size: 0.95rem;
+  color: #555;
+}
+
+/* Simple spinner */
+.spinner {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid #ddd;
+  border-top-color: #555;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.msi-recipient-block{
+    width: 100%;
+    text-align: center;
+    margin: 14px 0 10px 0;
+    font-family: inherit;
+  }
+  .msi-recipient-line{
+    font-weight: 700;
+    font-size: 18px;
+    line-height: 1.25;
+    margin: 4px 0;
+  }
+
+  
+.page-shell {
+  width: min(640px, 100%);
+  margin: 0 auto;
+}
+
+.page-header {
+  width: 100%;
+  aspect-ratio: 16 / 3;
+  overflow: hidden;
+  border-radius: 16px;
+  margin-bottom: 1rem;
+}
+
+.page-header img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.viewer-card {
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+
+.frame-shell {
+  position: relative;
+  padding: 48px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #faf7f2 url('/SiteBkGrnd/prvt/plain-trsprt-bkgrnd.png') center / cover no-repeat;
+}
+
+
+#inviteMain {
+  position: relative;
+  z-index: 1;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff;
+}
+
+#inviteFrame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+
+#iframeClickShield {
+  z-index: 2;
+}
+
+#inviteLockBanner {
+  z-index: 3;
+  position: relative;
+}
+
+
+#inviteFrame {
+  display: block;
+  width: 100%;
+  border: 0;
+}
+
+/* ==== MOBILE RIGHT-SIDE SCROLL HINT ==== */
+
+.msi-mobile-scroll-hint {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .msi-mobile-scroll-hint {
+    position: fixed;
+    right: 2px;
+    top: 36%;
+    width: 36px;
+    height: 170px;
+    z-index: 9998;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    pointer-events: none;
+    opacity: 0.9;
+    transition: opacity 0.35s ease, visibility 0.35s ease;
+  }
+
+  body.msi-scroll-hint-dismissed .msi-mobile-scroll-hint {
+    opacity: 0;
+    visibility: hidden;
+  }
+
+  .msi-scroll-hint-track {
+    width: 28px;
+    height: 140px;
+    border-radius: 999px;
+
+    background: rgba(0, 0, 0, 0.22);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .msi-scroll-chevron {
+    width: 11px;
+    height: 11px;
+
+    border-right: 3px solid rgba(255, 255, 255, 0.96);
+    border-bottom: 3px solid rgba(255, 255, 255, 0.96);
+
+    transform: rotate(45deg);
+    animation: msiScrollHintDown 1.2s infinite;
+  }
+
+  .msi-scroll-chevron:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+
+  .msi-scroll-chevron:nth-child(3) {
+    animation-delay: 0.3s;
+  }
+
+  @keyframes msiScrollHintDown {
+    0% {
+      opacity: 0;
+      transform: translateY(-9px) rotate(45deg);
+    }
+
+    45% {
+      opacity: 1;
+    }
+
+    100% {
+      opacity: 0;
+      transform: translateY(9px) rotate(45deg);
+    }
+  }
+}
+
+@media print {
+  .msi-mobile-scroll-hint {
+    display: none !important;
+  }
+}
+
+/* ADD: owner-only next-step panel */
+.host-next-steps {
+  max-width: 900px;
+  margin: 1rem auto;
+  text-align: center;
+  background: #f7fbff;
+  border: 1px solid #dbeafe;
+}
+
+.host-next-steps[hidden] {
+  display: none !important;
+}
+
+.host-next-step-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 1rem;
+}
+
+.host-next-step-actions .btn {
+  min-width: 190px;
+}
+
+.host-secondary-btn {
+  background: #fff;
+  color: #222;
+  border: 1px solid #aaa;
+}
+
+@media (max-width: 600px) {
+  .host-next-step-actions {
+    flex-direction: column;
+  }
+
+  .host-next-step-actions .btn {
+    width: 100%;
+    box-sizing: border-box;
+  }
+}
+
+</style>
+
+<script>
+(() => {
+  // Block right-click (best-effort)
+  document.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+  }, true);
+
+  // Block common save/print/devtools shortcuts (best-effort)
+  document.addEventListener("keydown", (e) => {
+    const k = (e.key || "").toLowerCase();
+    const cmdOrCtrl = e.ctrlKey || e.metaKey;
+
+    // Save
+    if (cmdOrCtrl && k === "s") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
+    // Print
+    if (cmdOrCtrl && k === "p") {
+      e.preventDefault();
+      e.stopPropagation();
+      alert(
+        window.msiInviteT
+          ? window.msiInviteT(
+              "invite_viewer.print_disabled",
+              "Printing is disabled for this invitation."
+            )
+          : "Printing is disabled for this invitation."
+      );
+      return;
+    }
+
+    // View source (often Ctrl+U)
+    if (cmdOrCtrl && k === "u") {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+
+    // DevTools shortcuts (varies by browser)
+    if (k === "f12" || (cmdOrCtrl && e.shiftKey && (k === "i" || k === "j" || k === "c"))) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+  }, true);
+
+  // Optional: discourage text selection / drag
+  document.addEventListener("dragstart", (e) => e.preventDefault(), true);
+})();
+</script>
+
+
+<script>
+  window.__MSI_APP_ORIGIN = "https://myspecialinvitation.com";
+</script>
+</head>
+
+<body>
+
+
+
+<script>
+(function () {
+  const p = new URLSearchParams(location.search);
+  const isPdf = p.get("pdf") === "1";
+
+  const block = document.getElementById("msiRecipientBlock");
+  if (!block) return;
+
+  if (!isPdf) {
+    block.style.display = "none";
+    return;
+  }
+
+  const guestName = (p.get("guestName") || "").trim();
+  const hostName  = (p.get("hostName") || "").trim();
+  const eventType = (p.get("eventType") || "").trim();
+
+  const guestsEl = document.getElementById("msiRecipientGuests");
+  const toEl     = document.getElementById("msiRecipientTo");
+
+  if (guestsEl) guestsEl.textContent = `Special Guest(s): ${guestName || "—"}`;
+  if (toEl) {
+    const right = [hostName, eventType].filter(Boolean).join(" • ");
+    toEl.textContent = `To: ${right || "—"}`;
+  }
+
+  block.style.display = "";
+})();
+</script>
+
+  
+  <div id="msiRecipientBlock" class="msi-recipient-block">
+    <div id="msiSpecialGuests" class="msi-recipient-line"></div>
+    <div id="msiToLine" class="msi-recipient-line"></div>
+  </div>
+
+  <div class="page" id="pageRoot" data-ticket="">
+   <header>
+  <h1 id="inviteTitle">Loading invitation…</h1>
+  <p id="inviteSubtitle">Please wait while we load the event details.</p>
+   </header>
+
+    <!-- Optional banner for preview/payment status -->
+    <div id="lockBanner" class="lock-banner" style="display:none;">
+      <span id="lockBannerText"></span>
+    </div>
+
+    <section id="inviteShell">
+      <!-- Banner for preview/payment state -->
+  <div id="lockBanner" class="lock-banner" style="display:none;">
+    <span id="lockBannerText"></span>
+  </div>
+
+  <!-- Invitation frame -->
+ <div class="card viewer-card" style="padding: 0; overflow: hidden;">
+  <div id="inviteFrameWrapper" class="frame-shell">
+   
+    <!-- Changed frame size many times. The original: style="width: 100%; border: 0; min-height: 780px; height: 780px;" -->
+    <!-- Changed frame size many times. The original: style="width: 100%; border: 0; min-height: 780px; height: 1000px;" -->
+    <div id="inviteMain">
+      <iframe
+        id="inviteFrame"
+        title="Invitation preview"
+        style="width: 100%; border: 0; min-height: 980px; height: 1000px;"
+        loading="lazy"
+      ></iframe>
+    </div>
+    <!-- ✅ controls right click blocking through CSS -->
+  <div id="iframeClickShield" aria-hidden="true"></div>
+  
+  <div id="inviteLockBanner" class="alert alert-warning" style="display:none;">
+    This invitation is locked until payment is completed.
+  </div>
+</div>
+  
+  </div>
+     
+     <div id="printBlocker">
+     This invitation cannot be printed directly from the browser.
+     Please contact the host for a printable copy.
+     </div>
+    
+
+    <div id="inviteLoading" class="loading-overlay" style="display:none;" >
+  <div class="loading-box">
+    <div class="spinner"></div>
+    <p id="inviteLoadingText">Preparing your invitation, please wait…</p>
+  </div>
+</div>
+
+
+      <div class="content-grid" id="inviteContent">
+  <!-- LEFT COLUMN: details that should hide when unpaid -->
+  <div id="inviteDetails">
+    <!-- Our Story -->
+    <article class="card">
+      <h2 id="invitationNoteHeading">INVITATION NOTE:</h2>
+      <div id="storyText" class="story-text">
+        <!-- Story from ticket.form.story will appear here -->
+      </div>
+    </article>
+
+    <!-- Events card -->
+    <article class="card" id="eventsCard">
+      <h2 id="eventDetailsHeading">Event Details</h2>
+      <section id="eventDetails">
+        <!-- Event 1 -->
+        <div id="event1Block" class="invite-event event-block mb-3">
+          <div class="evt-type"></div>
+          <div>
+            <span class="evt-date"></span>
+            <span class="evt-separator"> · </span>
+            <span class="evt-time"></span>
+          </div>
+          <div class="evt-location text-muted"></div>
+          <div class="evt-comment"></div>
+          <a class="evt-map" style="display:none;"></a>
+        </div>
+
+        <!-- Event 2 -->
+        <div id="event2Block" class="invite-event event-block mb-3">
+          <div class="evt-type"></div>
+          <div>
+            <span class="evt-date"></span>
+           <span class="evt-separator"> · </span>
+            <span class="evt-time"></span>
+          </div>
+          <div class="evt-location text-muted"></div>
+          <div class="evt-comment"></div>
+          <a class="evt-map" style="display:none;"></a>
+        </div>
+
+        <!-- Event 3 -->
+        <div id="event3Block" class="invite-event event-block mb-3">
+          <div class="evt-type"></div>
+          <div>
+            <span class="evt-date"></span>
+            <span class="evt-separator"> · </span>
+            <span class="evt-time"></span>
+          </div>
+          <div class="evt-location text-muted"></div>
+          <div class="evt-comment"></div>
+          <a class="evt-map" style="display:none;"></a>
+        </div>
+      </section>
+    </article>
+  </div>
+
+  <!-- RIGHT COLUMN: sidebar / key info / RSVP -->
+  
+<aside>
+  <!-- side-card, key info, RSVP button etc -->
+  
+</aside>
+
+
+</div>
+
+</section>
+          </article>
+        </div>
+
+        <aside>
+          </aside>
+        </div>
+          <section class="card side-card">
+            <h2 id="keyInfoHeading">Key Info</h2>
+           
+           <p><strong><span id="primaryNameLabel">Host / Invitation</span>:</strong> <span id="brideGroomLine">—</span></p>
+         <!--<p><strong>Bride &amp; Groom:</strong> <span id="brideGroomLine">—</span></p> -->
+            <p><strong><span id="invitationTypeLabel">Invitation Type</span>:</strong> <span id="invitationTypeLine">—</span></p>
+            <p><strong><span id="mainEventLocationLabel">Location (main event)</span>:</strong> <span id="locationLine">—</span></p>
+          </section>
+
+ <!-- Side / bottom card for RSVP button -->
+  <section class="card side-card" style="margin-top: 1rem;">
+    <h2>RSVP</h2>
+    <p id="rsvpDescription">You can: Confirm your attendance in the RSVP page and also subscribe for latest news. Till the end of this event.</p>
+    <div class="actions">
+      <a id="rsvpBtn" class="btn" href="#">Go to RSVP</a>
+    </div>
+  </section>
+        </aside>
+      </div>
+    </section>
+
+   <section id="inviteError" class="error" style="display:none;">
+      <div class="error-card">
+        <div class="error-icon" id="inviteErrorIcon">⚠️</div>
+        <h2 class="error-title" id="inviteErrorTitle">Invitation not found</h2>
+        <p class="error-text" id="inviteErrorText">
+          This invitation may have expired or been removed.
+        </p>
+        <p class="error-hint" id="inviteErrorHint">
+          Please contact the host if you think this is a mistake.
+        </p>
+      </div>
+  </section>
+
+  </div>
+
+ <section id="latestNewsBlock" class="card" style="display:none; margin-top:1rem;">
+  <div><small id="latestNewsNotice">Only those who RSVP will be notified of changes.</small></div>
+  <div><h2 id="latestNewsHeading">Latest News:</h2></div>
+  
+  
+  <div id="latestNewsBody">
+      No news today.
+  </div>
+  <div id="latestNewsUpdatedAt" class="latest-news-updated" style="display:none;"></div>
+</section>
+
+
+<!-- ADD: shown only to the authenticated owner of this invitation -->
+<section id="hostNextSteps" class="card host-next-steps" hidden>
+  <h2 data-i18n="invite_viewer.host_next_steps.title">Host Next Steps</h2>
+  <h7 data-i18n="invite_viewer.host_next_steps.host_only">(This area is visible to the host only)</h7>
+
+  <p data-i18n="invite_viewer.host_next_steps.ready">
+    Your invitation is ready. Continue to Host Admin to manage this invitation, or return to Invitation Setup.
+  </p>
+  <p data-i18n="invite_viewer.host_next_steps.email_sent">
+    The shareable link for your guests has been sent to your registered email address. Please check your spam or junk folder if you do not see it in your inbox.
+  </p>
+
+  <div class="host-next-step-actions">
+    <a
+      id="hostAdminNextBtn"
+      class="btn"
+      href="/admin/hostadmin.html"
+    >
+      <span data-i18n="invite_viewer.host_next_steps.open_admin">Open Host Admin</span>
+    </a>
+
+    <a
+      id="hostPeopleNextBtn"
+      class="btn host-secondary-btn"
+      href="/people.html"
+    >
+      <span data-i18n="invite_viewer.host_next_steps.back_setup">Back to Invitation Setup</span>
+    </a>
+  </div>
+</section>
+
+
+<script>
+/*
+Important tradeoff:
+
+If the shield is ON (pointer-events:auto), users will not be able to
+ interact with the iframe (scroll, click links) because the shield is on top.
+
+So this is only practical if your iframe is a “preview” and does
+ not need interaction, OR if you only enable the shield over
+  a small top portion (see section D).
+
+*/
+
+document.addEventListener("DOMContentLoaded", () => {
+  const shield = document.getElementById("iframeClickShield");
+  if (!shield) return;
+
+  const block = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    return false;
+  };
+
+  // Right-click menu
+  shield.addEventListener("contextmenu", block, true);
+
+  // Some browsers fire mousedown first (button==2 means right button)
+  shield.addEventListener("mousedown", (e) => {
+    if (e.button === 2) block(e);
+  }, true);
+
+  // iOS long-press / touch behaviors
+  shield.addEventListener("touchstart", block, { capture: true, passive: false });
+
+  // Dragging
+  shield.addEventListener("dragstart", block, true);
+});
+
+</script>
+
+<div id="msiMobileScrollHint" class="msi-mobile-scroll-hint" aria-hidden="true">
+  <div class="msi-scroll-hint-track">
+    <span class="msi-scroll-chevron"></span>
+    <span class="msi-scroll-chevron"></span>
+    <span class="msi-scroll-chevron"></span>
+  </div>
+</div>
+
+  <script type="module" src="./invite.js"></script>
+<script type="module">
+// ADD — translate the Host Next Steps panel added after the original viewer mapping.
+(() => {
+  const applyHostNextStepsTranslations = () => {
+    if (typeof window.msiInviteT !== "function") return;
+    document.querySelectorAll("#hostNextSteps [data-i18n]").forEach((element) => {
+      const key = element.getAttribute("data-i18n");
+      element.textContent = window.msiInviteT(key, element.textContent.trim());
+    });
+  };
+
+  [0, 250, 750, 1500, 3000].forEach((delay) => {
+    window.setTimeout(applyHostNextStepsTranslations, delay);
+  });
+  window.addEventListener("msi:language-changed", applyHostNextStepsTranslations);
+})();
+</script>
+
+
+<div align="right">
+  <a href="https://www.cloudpeoplesoft.com/home"><img id="inviteBrandLogo" src="https://www.myspecialinvitation.com/img/CPSbrandingVrs1.png" width=250" height="200" alt="Logo"></a>
+</div>
+</body>
+</html>

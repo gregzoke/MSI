@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+  <style>
+    /* Layout container for the two category images below the carousel */
+    /*.hero-wrapper {
+      width: 100%;
+      display: block;
+      margin: 1rem 0; 
+            
+    }*/
+
+    .hero-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2rem;
+      /* vertical spacing between the two image blocks */
+      margin: 1rem 0;
+    }
+
+    .hero-wrapper>div {
+      text-align: center;
+      max-width: 340px;
+      width: 100%;
+    }
+
+    /* Styling for each individual image card */
+    .hero-wrapper img {
+      width: 100%;
+      max-width: 340px;
+      height: auto;
+      margin: 0 auto;
+      /* Optional: force centering even in block context */
+    }
+
+    /* Main carousel container */
+    #carouselExampleInterval {
+      margin: 2rem auto 1rem;
+      max-width: 900px;
+      position: relative;
+      display: block;
+      text-align: center;
+    }
+
+    /* Carousel inner structure */
+    .carousel-inner {
+      width: 100%;
+      text-align: center;
+    }
+
+    /* Container for each carousel slide */
+    .carousel-item figure {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 1rem;
+      margin: 0 auto;
+    }
+
+    /* Images inside the carousel */
+    .carousel-content img {
+      width: 100%;
+      max-width: 800px;
+      height: 150px;
+      margin: 0 auto;
+      display: block;
+    }
+
+    /* Text below each carousel image */
+    .carousel-content figcaption {
+      font-size: 1.3rem;
+      color: rgb(6, 78, 150);
+      margin-top: 1rem;
+      background-color: rgba(255, 255, 255, 0.95);
+      padding: 0.75rem 1.5rem;
+      border-radius: 0.5rem;
+      display: inline-block;
+      max-width: 90%;
+    }
+
+    /* Carousel navigation arrows container */
+    .carousel-controls-wrapper {
+      display: flex;
+      justify-content: space-between;
+      width: 100%;
+      max-width: 900px;
+      padding: 0 5rem;
+    }
+
+    .carousel-control-prev-icon,
+    .carousel-control-next-icon {
+      background-color: rgba(0, 0, 0, 0.5);
+      padding: 1rem;
+      border-radius: 50%;
+    }
+
+   .page-shell {
+  width: min(640px, 100%);
+  margin: 0 auto;
+}
+
+.page-header {
+  width: 100%;
+  aspect-ratio: 16 / 3;
+  overflow: hidden;
+  border-radius: 16px;
+  margin-bottom: 1rem;
+}
+
+.page-header img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+  </style>
+
+</head>
+
+<body align  class="p-3 m-0 border-0">
+
+<header class="page-header">
+ 
+   <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI banner">
+  
+</header>
+
+ <div class="background-image"></div>
+
+  <select id="languageSwitcher">
+    <option value="en">English</option>
+    <option value="it">Italiano</option>
+    <option value="fr">Français</option>
+    <option value="es">Español</option>
+    <option value="de">Deutsch</option>
+    <option value="ja">日本語</option>
+    <option value="ru">Русский</option>
+    <option value="sw">Kiswahili</option>
+    <option value="zh">中文</option>
+    <option value="ar">العربية</option>
+    <option value="he">עברית</option>
+  </select>
+
+  <a href="/login.html" class="btn btn-primary" target="_blank">
+    <h5 data-i18n="Signlgn">SignUp/Login</h5>
+  </a>
+
+  <h2 style="color: rgb(11, 144, 239); text-align: center" data-i18n="InvntInvt">The Inventors of Invitation HomePage</h2>
+  <h6 style="color: rgb(16, 18, 19); text-align: center" data-i18n="OurStry">(Redefining Invitation: Is Our Story)</h6>
+
+  <center>
+    <h1 style="color:rgb(6, 78, 150)" data-i18n="TenRsns">10 Reasons Why 'Your Special Invitation'</h1>
+  </center>
+
+  <div id="carouselExampleInterval" class="carousel slide" data-bs-ride="carousel">
+    <div class="carousel-inner">
+      <div class="carousel-item active" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point1">1. Create an invitation for free</h3>
+          <figcaption data-i18n="Point1Answ">Take it if it wows you, or leave it at zero cost.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point2">2. If you can dream it, you can build it.</h3>
+          <figcaption data-i18n="Point2Answ">Creative freedom to structure any type of invitation that comes to mind.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point3">3. Any invitation is transformed into a dynamic homepage</h3>
+          <figcaption data-i18n="Point3Answ">A beautiful, standalone digital homepage hosted exclusively for your celebration.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point4">4. Real-time RSVP tracking</h3>
+          <figcaption data-i18n="Point4Answ">Communicate with invitees until the end of the event.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point5">5. Customization</h3>
+          <figcaption data-i18n="Point5Answ">Upload custom imagery or select from our exclusive, premium design suites.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point6">6. Extra customizations</h3>
+          <figcaption data-i18n="Point6Answ">Automatically embed individual guest names into each digital invitation.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point7">7. Live Event Feed</h3>
+          <figcaption data-i18n="Point7Answ">Keep guests updated in real time with an active, integrated announcement board.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point8">8. Multi-Day Event Support</h3>
+          <figcaption data-i18n="Point8Answ">Seamlessly coordinate up to 3 separate event dates on a single invitation.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point9">9. Cultural Harmony (Multilingual)</h3>
+          <figcaption data-i18n="Point9Answ">Built to respect and elevate diverse traditions across families and corporations worldwide. You can create invitations mostly in your preferred language.</figcaption>
+        </figure>
+      </div>
+      <div class="carousel-item" data-bs-interval="4000">
+        <figure class="carousel-content">
+          <h3 data-i18n="Point10">10. Instant Reporting</h3>
+          <figcaption data-i18n="Point10Answ">At-a-glance summaries for private events and detailed statistics for corporate events.</figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <div class="carousel-controls-wrapper">
+      <button class="carousel-control-prev" type="button" data-bs-target="#carouselExampleInterval"
+        data-bs-slide="prev">
+        <span class="carousel-control-prev-icon" aria-hidden="true"></span>
+        <span class="visually-hidden">Previous</span>
+      </button>
+      <button class="carousel-control-next" type="button" data-bs-target="#carouselExampleInterval"
+        data-bs-slide="next">
+        <span class="carousel-control-next-icon" aria-hidden="true"></span>
+        <span class="visually-hidden">Next</span>
+      </button>
+    </div>
+  </div>
+
+  <div>
+    <center>
+      <h2 data-i18n="SeletInv">Select your invitation category below</h2>
+    </center>
+  </div>
+
+     <!-- ✅ i18next & JavaScript Initialization -->
+    <script src="https://unpkg.com/i18next@21.6.16/dist/umd/i18next.min.js"></script>
+    <script src="https://unpkg.com/i18next-http-backend@1.3.1/i18nextHttpBackend.min.js"></script>
+
+  <!-- Invitation image section -->
+  <!-- Invitation image section -->
+  <div class="hero-wrapper">
+    <div>
+    <img src="./assets/images/privateinvis/PrvtCorrected/whites-and-blacks-Wedding-image.jpg" alt="Wedding">
+      <h5 class="card-title" data-i18n="PrvtInvt">Private Invitations</h5>
+      <h6 data-i18n="PersDscvry">Discover Your Personalized Perfection for Today’s
+        Celebrations</h6>
+      <a href="https://www.myspecialinvitation.com/privateInvitation-2.html" class="btn btn-primary" target="_blank">
+        <h5 data-i18n="GoToPrvt">Go To Private Invitations</h5>
+      </a>
+    </div>
+    <div>
+    <img src="./assets/images/corporateinvis/CprtCorrected/corporate-events-invitations1.jpg" alt="Crporate event"> 
+      <h5 class="card-title" data-i18n="CorpInvt">Corporate Invitations</h5>
+      <h6 data-i18n="CorpDscvry">Discover Your Innovative Invitations for the Modern Business Era</h6>
+      <a href="https://www.myspecialinvitation.com/corporateInvitation.html" class="btn btn-primary" target="_blank">
+        <h5 data-i18n="GoToCorp">Go To Corporate Invitations</h5>
+      </a>
+    </div>
+  </div>
+
+
+
+  <!-- Load UMD versions of i18next and plugins (hosted locally) -->
+  <script src="./js/i18next.min.js"></script>
+  <script src="./js/i18nextHttpBackend.min.js"></script>
+  <script src="./js/i18nextBrowserLanguageDetector.min.js"></script>
+
+  <!-- Now load your init logic as module -->
+  <script src="./js/i18n-init-umd.js"></script>
+
+  <script type="module" src="homePage.js"></script>
+  
+  <div align="right">
+  <a href="https://www.cloudpeoplesoft.com/home"><img src="https://www.myspecialinvitation.com/img/CPSbrandingVrs1.png" width=250" height="200" alt="Logo"></a>
+  </div>
+</body>
+
+</html>

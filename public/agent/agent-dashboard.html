@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title data-portal-copy="dashboard">MSI Agent Dashboard</title>
+  <!--This was calling the external css file, but it did not work due to some unknow 
+  configuration reason, had to bring the css in here (to the html)-->
+<!--  <link rel="stylesheet" href="/agent/agent-dashboard.css" /> -->
+
+<style>
+  :root {
+    --bg: #f6f8fc;
+    --card: #ffffff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --line: #dbe3f0;
+    --primary: #b9c9ea;
+    --danger-bg: #fff1f2;
+    --danger-text: #9f1239;
+    --success-bg: #ecfdf5;
+    --success-text: #166534;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    font-family: Arial, Helvetica, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+
+  .page-wrap {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+
+  .page-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+
+  .page-header h1 {
+    margin: 0 0 6px;
+  }
+
+  .subtext {
+    margin: 0;
+    color: var(--muted);
+  }
+
+  .top-links a {
+    color: #1d4ed8;
+    text-decoration: none;
+  }
+
+  .top-links a:hover {
+    text-decoration: underline;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    margin-bottom: 18px;
+  }
+
+  .stats-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.04);
+  }
+
+  .card h2 {
+    margin-top: 0;
+    font-size: 1.05rem;
+  }
+
+  .kv {
+    display: grid;
+    grid-template-columns: 130px 1fr;
+    column-gap: 14px;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid #eef3fb;
+  }
+
+  .kv:last-child {
+    border-bottom: 0;
+  }
+
+  .kv span {
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .kv strong {
+    display: block;
+    font-weight: 700;
+    text-align: left;
+    word-break: break-word;
+  }
+
+  .stack > div {
+    padding: 10px 12px;
+    border: 1px solid #eef3fb;
+    border-radius: 10px;
+    margin-bottom: 10px;
+    background: #fafcff;
+  }
+
+  .stat-card {
+    text-align: center;
+  }
+
+  .stat-label {
+    display: block;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+
+  .stat-value {
+    font-size: 1.7rem;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    padding: 12px 10px;
+    border-bottom: 1px solid #eef3fb;
+    text-align: left;
+    font-size: 0.95rem;
+    vertical-align: top;
+  }
+
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .message {
+    margin-bottom: 18px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+  }
+
+  .message.error {
+    background: var(--danger-bg);
+    color: var(--danger-text);
+    border-color: #fecdd3;
+  }
+
+  .message.success {
+    background: var(--success-bg);
+    color: var(--success-text);
+    border-color: #bbf7d0;
+  }
+
+  .muted {
+    color: var(--muted);
+  }
+
+  .hidden {
+    display: none !important;
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .badge.active {
+    background: #ecfdf5;
+    color: #166534;
+  }
+
+  .badge.blocked,
+  .badge.expired,
+  .badge.revoked,
+  .badge.inactive {
+    background: #fff1f2;
+    color: #9f1239;
+  }
+
+  @media (max-width: 860px) {
+    .grid,
+    .stats-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .page-header {
+      flex-direction: column;
+    }
+
+    .kv {
+      grid-template-columns: 1fr;
+      row-gap: 4px;
+    }
+
+     .page-header {
+      width: 100%;
+      aspect-ratio: 16 / 3;
+      overflow: hidden;
+      border-radius: 16px;
+      margin-bottom: 1rem;
+    }
+
+    .page-header img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+  }
+</style>
+
+
+
+</head>
+<body>
+<header class="page-header">
+    <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI">
+</header>
+
+  <main class="page-wrap">
+    <header class="page-header">
+      <div>
+        <h1 data-portal-copy="dashboard">Agent Dashboard</h1>
+        <p class="subtext" data-portal-copy="dashboard_intro">Your assigned codes, activity, and current status.</p>
+      </div>
+
+      <nav class="top-links">
+        <a href="/people.html" data-portal-copy="ordering">Go to Invitation Ordering</a>
+      </nav>
+    </header>
+
+    <section id="accessMessage" class="message hidden"></section>
+
+    <section id="dashboardShell" class="hidden">
+      <div class="grid">
+        <article class="card">
+          <h2 data-portal-copy="profile">Agent Profile</h2>
+          <div class="kv"><span data-portal-copy="name" data-portal-suffix=":">Name:</span><strong id="agentName">-</strong></div>
+          <div class="kv"><span data-portal-copy="email" data-portal-suffix=":">Email:</span><strong id="agentEmail">-</strong></div>
+          <div class="kv"><span data-portal-copy="agent_id" data-portal-suffix=":">Agent ID:</span><strong id="agentId">-</strong></div>
+          <div class="kv"><span data-portal-copy="status" data-portal-suffix=":">Status:</span><strong id="agentStatus">-</strong></div>
+          <div class="kv"><span data-portal-copy="from" data-portal-suffix=":">Valid From:</span><strong id="validFrom">-</strong></div>
+          <div class="kv"><span data-portal-copy="to" data-portal-suffix=":">Valid To:</span><strong id="validTo">-</strong></div>
+        </article>
+
+        <article class="card">
+          <h2 data-portal-copy="codes">Assigned Promo Codes</h2>
+          <div id="codesList" class="stack muted">No codes assigned.</div>
+        </article>
+      </div>
+
+     <div class="grid stats-grid">
+  <article class="card stat-card">
+    <span class="stat-label" data-portal-copy="purchases">Total Purchases</span>
+    <strong class="stat-value" id="totalPurchases">0</strong>
+  </article>
+
+  <article class="card stat-card">
+    <span class="stat-label" data-portal-copy="discount_total">Total Discount Granted</span>
+    <strong class="stat-value" id="totalDiscountGranted">0.00</strong>
+  </article>
+
+  <article class="card stat-card">
+    <span class="stat-label" data-portal-copy="revenue">Total Revenue Generated</span>
+    <strong class="stat-value" id="totalRevenueGenerated">0.00</strong>
+  </article>
+
+  <article class="card stat-card">
+    <span class="stat-label" data-portal-copy="commission_total">Total Commission Earned</span>
+    <strong class="stat-value" id="totalCommissionEarned">0.00</strong>
+  </article>
+</div>
+
+      <article class="card">
+        <h2 data-portal-copy="recent">Recent Purchases</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-portal-copy="date">Date</th>
+                <th data-portal-copy="ticket">Ticket</th>
+                <th data-portal-copy="buyer">Buyer</th>
+                <th data-portal-copy="type">Type</th>
+                <th data-portal-copy="promo">Promo Code</th>
+                <th data-portal-copy="final">Final Amount</th>
+                <th data-portal-copy="commission">Commission</th>
+                <th data-portal-copy="status">Status</th>
+              </tr>
+            </thead>
+            <tbody id="recentSalesBody">
+              <tr>
+                <td colspan="8" class="muted" data-portal-copy="no_sales">No purchase data yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+  </main>
+
+ <!-- <script type="module" src="/agent/agent-dashboard.js?v=20261105-i18n-1"></script> -->
+  <script type="module" src="/agent/agent-dashboard.js?v=20261105-i18n-1"></script>
+
+</body>
+</html>

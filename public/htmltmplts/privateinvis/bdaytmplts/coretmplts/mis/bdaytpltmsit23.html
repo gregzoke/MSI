@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+
+    body {
+      overflow: hidden;
+    }
+
+    .invite-shell {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .bg-layer-1,
+    .bg-layer-2 {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      background-color: rgb(195, 237, 235);
+    }
+
+    .bg-layer-1 {
+      background-image: url('');
+      z-index: 0;
+    }
+
+    .bg-layer-2 {
+      background-image: url('');
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0;
+    }
+
+    .content {
+      position: relative;
+      z-index: 2;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+
+
+    .hero-wrap {
+  width: 78%;
+  max-width: 100%;
+  text-align: center;
+}
+
+/*
+  This wrapper controls both the invitation image
+  and the text positioned over it.
+*/
+.hero-image-stage {
+  position: relative;
+
+  width: min(100%, 803px);
+  max-width: 100%;
+
+  margin: 0 auto;
+
+  display: grid;
+  place-items: center;
+}
+
+/*
+  The image and overlay text share the same grid position.
+*/
+.hero-image-stage img {
+  grid-area: 1 / 1;
+
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+
+  max-height: 602px;
+  object-fit: contain;
+}
+
+/*
+  Text displayed in the centre of the invitation image.
+*/
+.hero-share-overlay {
+  grid-area: 1 / 1;
+  z-index: 2;
+
+  width: min(82%, 680px);
+  padding: 14px 20px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+
+  box-sizing: border-box;
+  text-align: center;
+
+  /* background: rgba(0, 0, 0, 0.22);  */
+    background: transparent;
+   border-radius: 14px;
+
+  pointer-events: none;
+
+  transform: translateX(15px); /* THIS is used to push text to the right. So you can regulate as required*/
+  /*
+    If you want (referring to the above):
+    slightly right → translateX(50px)
+    more right → translateX(100px) or translateX(120px)
+  */
+}
+
+.hero-share-line {
+  margin: 0;
+  padding: 0;
+
+  color: #37becf;
+  font-family: 'Great Vibes', cursive;
+  font-weight: 400;
+  line-height: 1.1;
+
+  overflow-wrap: anywhere;
+  word-break: normal;
+ 
+  /* Use this if you need shadows around the text (instead of "text-shadow: none;" below).
+  text-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.8),
+    0 0 12px rgba(0, 0, 0, 0.45);  
+  */
+
+  text-shadow: none;
+}
+
+.hero-share-line-main {
+  font-size: clamp(38px, 5vw, 68px);
+}
+
+.hero-share-line-secondary {
+  font-size: clamp(26px, 3.5vw, 48px);
+}
+
+.hero-share-line:empty {
+  display: none;
+}
+
+.hero-share-overlay:not(:has(.hero-share-line:not(:empty))) {
+  display: none;
+}
+
+
+ 
+
+/*
+  Do not display an empty overlay panel when the
+  placeholder produces no text.
+*/
+.hero-share-text:empty {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .hero-wrap {
+    width: 100%;
+  }
+
+  .hero-image-stage {
+    width: 82%;
+  }
+
+  .hero-image-stage img {
+    max-height: 62svh;
+  }
+
+ .hero-share-overlay {
+  width: 88%;
+  padding: 10px 14px;
+  gap: 2px;
+  border-radius: 10px;
+}
+
+.hero-share-line-main {
+  font-size: clamp(32px, 9vw, 52px);
+}
+
+.hero-share-line-secondary {
+  font-size: clamp(22px, 6.5vw, 38px);
+}
+
+  .hero-grace-text {
+    padding-inline: 16px;
+  }
+}
+
+
+    .layout-center .content {
+      justify-content: center;
+      align-items: center;
+    }
+
+    .layout-top .content {
+      justify-content: center;
+      align-items: flex-start;
+      padding-top: 40px;
+    }
+
+    .layout-bottom .content {
+      justify-content: center;
+      align-items: flex-end;
+      padding-bottom: 40px;
+    }
+
+    .theme-soft .hero-wrap img {
+      border: 0 solid transparent;
+    }
+  </style>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+  font-family: 'Great Vibes', cursive;
+  font-size: 22px;
+}
+</style>
+</head>
+<body class="layout-center">
+  <div class="invite-shell">
+    <div class="bg-layer-1"></div>
+    <div class="bg-layer-2"></div>
+
+    <div class="content">
+      <div class="hero-wrap hero-main">
+       
+
+     
+      <div class="hero-image-stage">
+        <img
+          src="https://www.myspecialinvitation.com/img/prvt/bday/bdayclsc-2.png"
+          alt="Invitation image"
+        />
+
+        <div class="hero-share-overlay">
+          <h1 class="hero-share-line hero-share-line-main">
+            {{tplIamText}} 30
+          </h1>
+
+          <h2 class="hero-share-line hero-share-line-secondary">
+            {{tplFunText}}
+          </h2>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+</body>
+</html>

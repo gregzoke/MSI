@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PRIVATE INVITATIONS</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+        }
+
+        /* ✅ Scrollable Image Container */
+        .scroll-container {
+            display: flex;
+            overflow-x: auto;
+            white-space: nowrap;
+            padding: 10px;
+            -webkit-overflow-scrolling: touch;
+            /* ✅ Smooth scrolling on iPhones */
+            touch-action: manipulation;
+        }
+
+        .column {
+            flex: 0 0 auto;
+            width: 180px;
+            padding: 10px;
+            text-align: center;
+            cursor: pointer;
+        }
+
+        .column img {
+            width: 100%;
+            max-width: 150px;
+            cursor: pointer;
+            transition: opacity 0.3s;
+        }
+
+        .column img:hover {
+            opacity: 0.7;
+        }
+
+        /* ✅ Expanding image container */
+        .container {
+            display: none;
+            position: relative;
+            text-align: left;
+            margin-top: 20px;
+            padding: 10px;
+        }
+
+        #expandedImg {
+            width: 30%;
+            height: auto;
+            border: 2px solid #ccc;
+            display: block;
+            /* Ensures the text is below */
+            margin-bottom: 10px;
+        }
+
+        #imgtext {
+            font-size: 18px;
+            color: #333;
+        }
+
+        /* ✅ Close Button */
+        .closebtn {
+            position: absolute;
+            top: 10px;
+            right: 15px;
+            color: black;
+            font-size: 35px;
+            cursor: pointer;
+        }
+
+        h3 {
+            white-space: pre-line;
+            /* ✅ Allows <br> to work properly */
+            word-wrap: break-word;
+            /* Ensures words wrap within max-width */
+            overflow-wrap: break-word;
+            /* Alternative for better browser support */
+            text-align: center;
+            max-width: 180px;
+            /* Prevents text from stretching too far */
+        }
+
+
+        /* :::::::::::-Text highlighter-::::::::::::::::::::*/
+
+        code {
+            /*font-family: Consolas,"courier new";*/
+            font-family: Arial;
+            color: rgb(8, 138, 150);
+            background-color: #f4f8fc;
+            padding: 2px;
+            font-size: 105%;
+        }
+
+        /* :::::::::::- End Text highlighter-::::::::::::::::::::*/
+
+
+        /* :::::::::::::::::::::::::::::::::::::::::::::::::::::::
+       Remove default bullets. This is used to removes default bullet 
+       points from the list, so image icons can be used
+       :::::::::::::::::::::::::::::::::::::::::::::::::::::::::*/
+
+        ul {
+            list-style: none;
+        }
+
+    /*
+      This image icon could no longer be used from here due to App Check
+      introduction, because it has to be put on wait and loaded after page load.
+    */  
+      li { 
+       /* list-style-image: url('https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FOthers%2FbulletNew2.png?alt=media');*/
+        list-style-image: url('/assets/images/Others/bulletNew2.png');
+        /* list-style-image: linear-gradient(to left bottom, red, blue); /* Replace with your image*/ 
+      }
+      
+
+        /*:::::::::::::::::::::::::::::style for linked login button ::::::::::::::::::::::::::::::::*/
+        a:link,
+        a:visited {
+            background-color: #3b6fea;
+            color: white;
+            padding: 15px 25px;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+        }
+
+        a:hover,
+        a:active {
+            background-color: rgb(19, 196, 187);
+        }
+
+/*:::::::::::::::::::::::::::::End of style for linked login button ::::::::::::::::::::::::::::::::*/
+
+
+        .page-shell {
+        width: min(640px, 100%);
+        margin: 0 auto;
+        }
+
+        .page-header {
+        width: 100%;
+        aspect-ratio: 16 / 3;
+        overflow: hidden;
+        border-radius: 16px;
+        margin-bottom: 1rem;
+        }
+
+        .page-header img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+        }
+
+
+    </style>
+
+    <!--:::::::::::::::::::::::::::::::::::::::::::::::::Begin Firebase Image import:::::::::::::::::::::::::::::::::::::::::::::::::::::::-->
+
+
+    <script src="https://unpkg.com/i18next-http-backend@1.3.1/i18nextHttpBackend.min.js"></script>
+
+    <script type="module">
+
+        import { app, appCheck } from "./modules/firebase-init.js";
+     
+    </script>
+
+
+</head>
+
+<body>
+   <!--bullet image icon-->
+ <header class="page-header">
+ <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI banner">
+</header>
+
+  <!-- ✅ Language Selector -->
+    <label for="languageSwitcher" data-i18n="SeltLang">Select Language:</label>
+    <select id="languageSwitcher">
+        <option value="en">English</option>
+        <option value="fr">Français</option>
+        <option value="de">Deutsch</option>
+        <option value="it">Italiano</option>
+        <option value="es">Español</option>
+        <option value="cn">中文</option>
+        <option value="jp">日本語</option>
+        <option value="ar">العربية</option>
+        <option value="ru">Русский</option>
+        <option value="sw">Kiswahili</option>
+        <option value="he">עברית</option>
+      </select>
+
+    <div style="text-align:center">
+        <h1 data-i18n="PrvtInv">PRIVATE INVITATIONS</h1>
+        <p data-i18n="PrvtInvtClik">Click on your interest for more details:</p>
+    </div>
+
+    <!-- ✅ Image Gallery -->
+    <div class="scroll-container">
+        <div class="column" onclick="showContent('wedding', this)">
+         <!-- <img id="whtblkwed1Img" alt="Wedding"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/whites-and-blacks-Wedding-image.jpg" alt="Wedding" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Weddng">WEDDING</h3>
+        </div>
+        <div class="column" onclick="showContent('birthday', this)">
+          <!--  <img id="blkwytbday1Img" alt="Birthday"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/whites-and-blacks-birthday-image.png" alt="Birthday" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Bday">BIRTHDAY</h3>
+        </div>
+        <div class="column" onclick="showContent('privateparty', this)">
+            <img src="./assets/images/privateinvis/PrvtCorrected/private-party-image.jpg" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Prvt">PRIVATE<br>PARTY</h3>
+        </div>
+
+        <div class="column" onclick="showContent('clubparty', this)">
+          <!--  <img id="clbpty1Img" alt="Club Party"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/multi-racial-club-party-image.jpg" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Club">CLUB<br>PARTY</h3>
+        </div>
+        <div class="column" onclick="showContent('anniversary', this)">
+           <!-- <img id="annvsry1Img" alt="Anniversary"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/image-for-all-type-anniversaries.jpg" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Annvsy">ANNIVERSARY</h3>
+        </div>
+        <div class="column" onclick="showContent('christiancere', this)">
+          <!--  <img id="chrc1Img" alt="Christian Ceremony"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/chiesa.png" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Chrtn">CHRISTIAN<br>EVENTS</h3>
+        </div>
+        <div class="column" onclick="showContent('muslmcere', this)">
+          <!--  <img id="msqImg" alt="Muslim Ceremony"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/mosque.png" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Muslm">MUSLIM<br>EVENTS</h3>
+        </div>
+        <div class="column" onclick="showContent('jewcere', this)">
+          <!--  <img id="sngog1Img" alt="Jewish Ceremony"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/synagoge.png" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Jdea">JEWISH<br>EVENTS</h3>
+        </div>
+        <div class="column" onclick="showContent('budcere', this)">
+          <!--  <img id="budh1Img" alt="Buddhist Ceremony"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/buddah.png" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Budha">BUDDHIST<br>EVENTS</h3>
+        </div>
+        <div class="column" onclick="showContent('funrl', this)">
+          <!--  <img id="funr1Img" alt="Funeral Ceremony"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/funrl.jpg" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Funrl">FUNERAL</h3>
+        </div>
+        <div class="column" onclick="showContent('grdtn', this)">
+          <!-- <img id="thothr1Img" alt="Other Ceremonies"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/grdtn.jpg" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="grdtn">GRADUATION</h3>
+        </div>
+        <div class="column" onclick="showContent('othrs', this)">
+          <!-- <img id="thothr1Img" alt="Other Ceremonies"/> -->
+            <img src="./assets/images/privateinvis/PrvtCorrected/the-word-Generic-invitation.png" alt="Crporate event" onerror="this.onerror=null; this.src='/assets/images/favicon.png';">
+            <h3 data-i18n="Othrs">OTHERS</h3>
+        </div>
+
+
+    </div>
+
+    <!-- ✅ Expanding Image & Translated Content -->
+    <div class="container">
+        <span class="closebtn" onclick="closeImage()">&times;</span>
+        <img id="expandedImg">
+        <div id="imgtext"></div>
+        <h2 id="translatedTitle"></h2> <!-- ✅ FIXED: This element was missing -->
+        <ul id="detailsList"></ul>
+    </div>
+
+    <!-- ✅ i18next & JavaScript Initialization -->
+    <script src="https://unpkg.com/i18next@21.6.16/dist/umd/i18next.min.js"></script>
+    <script src="https://unpkg.com/i18next-http-backend@1.3.1/i18nextHttpBackend.min.js"></script>
+
+    <script>
+
+
+
+        document.addEventListener("DOMContentLoaded", function () {
+            console.log("🌍 Page Loaded. Initializing...");
+
+            // ✅ Language Selection Handling - Updates language and applies translations
+            document.getElementById("languageSwitcher").addEventListener("change", function (event) {
+                let selectedLang = event.target.value;
+                localStorage.setItem("selectedLanguage", selectedLang);
+                i18next.changeLanguage(selectedLang, function () {
+                    applyTranslations();
+                    updateImgTextTranslation();  // ✅ Ensure imgText updates
+                    if (currentCategory) updateListItems(currentCategory); // ✅ Ensure list updates
+                });
+            });
+
+
+            // ✅ Initialize i18next with configurations
+            i18next.use(i18nextHttpBackend).init({
+                lng: localStorage.getItem("selectedLanguage") || "en",
+                debug: true,
+                fallbackLng: "en",
+                backend: { loadPath: "/locales/PrvtInv/{{lng}}.json" },
+                interpolation: { escapeValue: false }
+            }, function (err, t) {
+                if (err) return console.error("❌ i18next init failed:", err);
+                applyTranslations();
+            });
+        });
+
+        let currentCategory = ""; // ✅ Track the currently selected category
+
+        // ✅ Function to update list items based on the selected category
+        function updateListItems(category) {
+            let detailsList = document.getElementById("detailsList");
+            detailsList.innerHTML = "";
+            // ✅ Show Image and Translated Text
+            // ✅ Modify `showContent` function to store translation key
+
+            // ✅ Define content based on category
+            let details = {
+                wedding: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                birthday: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                privateparty: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                clubparty: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                anniversary: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                christiancere: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                muslmcere: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                jewcere: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                budcere: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                funrl: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                grdtn: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ],
+
+                othrs: [
+                    { key: "Chsinvi", text: "Choose your preferred MSI invitation design from the available templates." },
+                    { key: "PicUpld", text: "Use MSI ready-made images, or upload your own picture or image." },
+                    { key: "Invipslz", text: "Choose further personalization with your guests' names, or use a generic option." },
+                    { key: "Svthdate", text: "Optionally add MSI Save My Date to share with your future guests." },
+                    { key: "Weblnk", text: "Get a dedicated homepage link for your event, complete with your event note, location maps, and geolocation pictures where possible." },
+                    { key: "Rvpmail", text: "Benefit from an RSVP form through which guests can confirm their attendance directly to you by email." },
+                    { key: "Invtupdt", text: "Keep guests who have RSVP'ed informed of any changes until the event date." },
+                    { key: "PdfQr", text: "Optionally create PDF invitation snapshots for each guest, featuring QR codes usable for entrance management through the MSI scanning solution." },
+                    { key: "DwnldFwrd", text: "Access an administration dashboard for managing your invitations, PDFs, and QR codes, including real-time attendance reports." },
+                    { key: "LstbFmst", text: "Last but not least:" },
+                    { key: "DcdPay", text: "You decide—pay only if it wows you!" }
+                ]
+
+            };
+
+
+
+            // ✅ Populate New List Items if Category Exists
+            if (details[category]) {
+                details[category].forEach(item => {
+                    let li = document.createElement("li");
+                    li.setAttribute("data-i18n", item.key);
+                    li.innerHTML = i18next.t(item.key) || item.text;
+                    detailsList.appendChild(li);
+                });
+            }
+        }
+        // ✅ Function to show content based on category selection
+        function showContent(category, imgElement) {
+            console.log("🖼 Image Clicked:", category);
+            currentCategory = category;  // ✅ Track current category
+
+            let expandImg = document.getElementById("expandedImg");
+            let imgText = document.getElementById("imgtext");
+            let translatedTitle = document.getElementById("translatedTitle");
+
+            expandImg.src = imgElement.querySelector("img").src;
+
+            let imgTextKey = imgElement.querySelector("h3").getAttribute("data-i18n");
+            imgText.setAttribute("data-i18n", imgTextKey);
+            imgText.innerHTML = i18next.t(imgTextKey) || imgElement.querySelector("h3").textContent;
+
+
+            // ✅ Define translation keys for category titles
+            let titleKeyMap = {
+                "wedding": "CurntVwWed",
+                "birthday": "CurntVwBday",
+                "privateparty": "CurntVwPpty",
+                "clubparty": "CurntVwClbpty",
+                "anniversary": "CurntVwAnnv",
+                "christiancere": "CurntVwChrsCere",
+                "muslmcere": "CurntVwMusCere",
+                "jewcere": "CurntVwJwsCere",
+                "budcere": "CurntVwBudCere",
+                "funrl": "CurntVwFun",
+                "othrs": "CurntVwOth"
+            };
+
+
+            let titleKey = titleKeyMap[category] || "CurntVwOth"; // ✅ Set the translation key for the title
+
+            translatedTitle.setAttribute("data-i18n", titleKey);
+            translatedTitle.innerHTML = i18next.t(titleKey) || `You are currently viewing: <code>${category.replace("_", " ")}</code>`;
+
+            updateListItems(category); // ✅ Update the list items based on the category
+            document.querySelector(".container").style.display = "block";
+            applyTranslations(); // ✅ Apply translations to the updated content
+        }
+
+
+
+
+        // ✅ Ensure #imgtext updates instantly when language changes
+        function updateImgTextTranslation() {
+            let imgText = document.getElementById("imgtext");
+            let currentKey = imgText.getAttribute("data-i18n"); // Get stored i18n key
+
+            if (currentKey) {
+                imgText.innerHTML = i18next.t(currentKey) || imgText.textContent;
+            }
+        }
+
+
+
+        // ✅ Function to close the expanded image view
+        function closeImage() {
+            document.querySelector(".container").style.display = "none";
+        }
+
+
+        // ✅ Function to apply translations to elements with data-i18n attributes
+        function applyTranslations() {
+            document.querySelectorAll("[data-i18n]").forEach(element => {
+                let key = element.getAttribute("data-i18n");
+                let translation = i18next.t(key);
+                if (translation && translation !== key) {
+                    element.innerHTML = translation;
+                }
+            });
+        }
+
+        /* this (window..) is required to render showContent, globally available */
+        /* ✅ Ensure showContent is globally available */
+        window.showContent = showContent;
+
+
+    </script>
+
+    <div>
+        <h5 data-i18n="LgIn">Login or SignUp to Start</h5>
+        <!-- <a href="https://myspecialinvitation-1c8dd.web.app/login.html" class="btn btn-primary" target="_blank"><h5 data-i18n="Signin">SignUp Login</h5></a> -->
+        <!-- <button onclick="document.location='https://myspecialinvitation-1c8dd.web.app/login.html'" target="_blank" data-i18n="Signin"> SignUp Login</a></button> -->
+        <a href="/login.html" target="_blank" data-i18n="Signin"> SignUp
+            Login</a>
+
+    </div>
+  <div align="right">
+    <a href="https://www.cloudpeoplesoft.com/home">
+      <img src="https://www.myspecialinvitation.com/img/CPSbrandingVrs1.png" width="250" height="200"
+        alt="CloudPeopleSoft logo" data-i18n-alt="auth.common.cloudpeoplesoft_alt">
+    </a>
+  </div>
+    
+</body>
+
+</html>

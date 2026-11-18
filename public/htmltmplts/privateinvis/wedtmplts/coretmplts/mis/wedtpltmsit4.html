@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <style>
+    html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100%;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+/* Full invitation wrapper */
+.invite-shell {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+/* Background layers */
+.bg-layer-1,
+.bg-layer-2 {
+  position: absolute;
+  inset: 0;
+  background-position: center center;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+.bg-layer-1 {
+  z-index: 0;
+  display: block;
+  background-image: url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/wed/3-Bkgnd_flwr_TpLft_BtmRgt.png');
+
+  /* Same behavior as wedtpltmsit1.html */
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+
+  opacity: 1;
+}
+
+.bg-layer-2 {
+  z-index: 1;
+  display: none;
+  background-image: none;
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  opacity: 0;
+}
+
+/* Main page content area */
+.content {
+  position: relative;
+  z-index: 2;
+
+  min-height: 100vh;
+  width: 100%;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+/* Outer frame container */
+.frame-shell {
+  position: relative;
+
+  width: 100%;
+  max-width: 920px;
+
+  margin-left: auto;
+  margin-right: auto;
+
+  padding: 0;
+  box-sizing: border-box;
+
+  background-color: transparent;
+  background-image: none;
+  background-position: center center;
+  background-repeat: no-repeat;
+  background-size: contain;
+
+  border: 0 solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* Inner frame area */
+.frame-inner {
+  width: 100%;
+  min-height: 1px;
+
+  padding: 0;
+  box-sizing: border-box;
+
+  background: transparent;
+  border: 0 solid transparent;
+  border-radius: 0;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Hero image wrapper */
+.hero-wrap {
+  width: 100%;
+  max-width: 100%;
+
+  margin: 0 auto;
+  text-align: center;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  /* Move hero up/down here */
+  /*transform: translateY(0px);*/  /* Move hero up/down here */
+   transform: translate(-30px, 0px); /*move hero right or left*/
+}
+
+/* Hero image */
+.hero-wrap img {
+  display: block;
+
+  /* Hero must be smaller than the decorative background */
+  width: min(40vw, 3600px);
+  max-width: 100%;
+  max-height: 82vh;
+  height: auto;
+
+  margin-left: auto;
+  margin-right: auto;
+
+  object-fit: contain;
+
+  border: 0 solid transparent;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+/* Optional text under hero image */
+.hero-wrap h1,
+.hero-wrap h2,
+.hero-wrap h3,
+.hero-wrap h4,
+.hero-wrap h5,
+.hero-wrap h6,
+.hero-wrap p {
+  margin-left: auto;
+  margin-right: auto;
+  text-align: center;
+  max-width: min(90%, 760px);
+  overflow-wrap: break-word;
+  line-height: 1.15;
+}
+
+/* Page vertical positioning options */
+body.layout-frame-top .content {
+  align-items: flex-start;
+  padding-top: 40px;
+}
+
+body.layout-frame-center .content {
+  align-items: center;
+}
+
+body.layout-frame-bottom .content {
+  align-items: flex-end;
+  padding-bottom: 40px;
+}
+
+/* Mobile */
+@media (max-width: 768px) {
+  .hero-wrap h1,
+  .hero-wrap h2,
+  .hero-wrap h3,
+  .hero-wrap h4,
+  .hero-wrap h5,
+  .hero-wrap h6,
+  .hero-wrap p {
+    max-width: 92%;
+    line-height: 1.1;
+  }
+  body {
+    overflow-y: auto;
+  }
+
+  .content {
+    min-height: 100svh;
+    padding: 14px;
+  }
+
+  .frame-shell {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .frame-inner {
+    width: 100%;
+  }
+
+  .hero-wrap {
+  width: 100%;
+  max-width: 100%;
+
+  /* Mobile X/Y adjustment */
+  transform: translate(-12px, 0px);
+}
+
+ .bg-layer-1 {
+  background-size: cover;
+  background-position: center center;
+}
+
+.hero-wrap img {
+  width: 62vw;
+  max-width: 100%;
+  max-height: 68svh;
+}
+}
+
+/* This is for spacing the language placeholders*/
+.tpl-text-group {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+
+  gap: 0.25em;
+
+  max-width: min(90%, 760px);
+  margin-left: auto;
+  margin-right: auto;
+
+  text-align: center;
+  line-height: 1.15;
+  overflow-wrap: break-word;
+}
+
+.tpl-text-group span {
+  display: inline-block;
+}
+/*::::::::::::::::::Line by line spacing::::::::::::::::::::::::::  */
+
+/*   If you need to space the placeholders line by line, use this*/
+/*
+.tpl-text-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+
+  gap: 0.35em;
+
+  max-width: min(90%, 760px);
+  margin-left: auto;
+  margin-right: auto;
+
+  text-align: center;
+  line-height: 1.15;
+  overflow-wrap: break-word;
+}
+
+.tpl-text-group span {
+  display: block;
+}
+
+*/
+
+
+
+  </style>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+  <style data-template-recipe-style>
+    body {
+      font-family: 'Great Vibes', cursive;
+      font-size: 60px;
+    }
+  </style>
+</head>
+
+<body class="layout-frame-center">
+  <div class="invite-shell">
+
+    <div class="bg-layer-1"></div>
+    <div class="bg-layer-2"></div>
+
+    <main class="content">
+      <div class="frame-shell {{frameClass}}">
+        <div class="frame-inner {{innerClass}}">
+          <div class="hero-wrap hero-main">
+          <img src="https://www.myspecialinvitation.com/img/prvt/wed/toasting-glasses.jpg" alt="Invitation image" />  
+          </div>
+        </div>
+      </div>
+    </main>
+
+  </div>
+</body>
+
+</html>

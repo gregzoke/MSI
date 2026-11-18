@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+
+    /* Container to hold background + centered content (both sections) */
+    .table-container {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 20px;
+      box-sizing: border-box;
+    }
+
+    /* Background Image (Full Coverage) */
+    .table-background {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background-image: url('https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FBackground-imgs%2F4CornerFrame.png?alt=media&token=2b689059-ce7a-447a-90d1-f85dffa750d7');
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      opacity: 0.9;
+      z-index: -1;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* Generic “table” block used for both sections (centered card) */
+    .table {
+      width: 100%;
+      max-width: 900px;
+      background-color: rgba(0, 0, 0, 0);
+      border-radius: 20px;
+      padding: 60px 40px;
+      box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+      margin: 10px auto;
+      box-sizing: border-box;
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+    }
+
+    .cell {
+      flex: 1;
+      min-width: 100px;
+      border: 0px solid #ddd;
+      padding: 12px;
+      text-align: center;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      background-color: rgba(255, 255, 255, 0.9);
+    }
+
+    .cell img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+
+    .wrap {
+      word-wrap: break-word;
+    }
+
+    /* MOBILE */
+    @media (max-width: 600px) {
+      .row { flex-direction: column; }
+      .cell { min-width: 100%; }
+      .table { width: 95%; padding: 40px 20px; }
+    }
+
+    /* ===== PDF-ONLY VISIBILITY =====
+       Default: image-only invite (Section 2 hidden).
+       When ?pdf=1 => body.msi-pdf => show Section 2 + recipient block.
+    */
+    #section2 { display: none; }
+    #msiRecipientBlock { display: none; }
+
+    body.msi-pdf #section2 { display: block !important; }
+    body.msi-pdf #msiRecipientBlock { display: block !important; }
+
+    /* Recipient block styling */
+    .msi-recipient {
+      border: 1px solid rgba(0, 0, 0, 0.08);
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: rgba(255, 255, 255, 0.92);
+      text-align: left;
+      width: 100%;
+    }
+
+    .msi-recipient .line {
+      font-size: 14px;
+      line-height: 1.35;
+      margin: 2px 0;
+    }
+
+    .msi-muted {
+      color: #555;
+      font-size: 12px;
+    }
+
+    /* QR block */
+    .msi-qr-wrap {
+      display: flex;
+      gap: 16px;
+      align-items: flex-start;
+      justify-content: center;
+      flex-wrap: wrap;
+      text-align: left;
+    }
+
+    .msi-qr-img {
+      width: 170px;
+      height: 170px;
+      object-fit: contain;
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      border-radius: 10px;
+      background: #fff;
+      padding: 6px;
+    }
+
+    /* PRINT */
+    @media print {
+      html, body {
+        margin: 0;
+        padding: 0;
+        height: auto;
+        font-size: 11px;
+      }
+
+      .table-container {
+        min-height: auto;
+        padding: 5mm;
+        box-sizing: border-box;
+      }
+
+      .table {
+        box-shadow: none;
+        width: 100%;
+        max-width: 170mm;
+        padding: 8mm 10mm;
+        margin: 0 auto 4mm auto;
+        page-break-inside: avoid;
+      }
+
+      h1, h2, h3, h4, h5, h6 {
+        margin-top: 4px;
+        margin-bottom: 4px;
+      }
+
+      p {
+        margin-top: 3px;
+        margin-bottom: 3px;
+      }
+    }
+  </style>
+
+  <script>
+    function wrapSmartElement(el, wordGroup = 5, maxWordLength = 20) {
+      if (!el) return;
+      const text = (el.textContent || "").trim();
+      if (!text) return;
+
+      const words = text.split(/\s+/).map((word) => {
+        if (word.length > maxWordLength) {
+          return word.match(new RegExp(`.{1,${maxWordLength}}`, "g")).join("<wbr>");
+        }
+        return word;
+      });
+
+      const chunks = [];
+      for (let i = 0; i < words.length; i += wordGroup) {
+        chunks.push(words.slice(i, i + wordGroup).join(" "));
+      }
+
+      el.innerHTML = chunks.join("<br>");
+    }
+
+    function getParam(name) {
+      try { return new URLSearchParams(window.location.search).get(name) || ""; }
+      catch { return ""; }
+    }
+
+    document.addEventListener("DOMContentLoaded", () => {
+      // Wrap long comments (event notes)
+      document.querySelectorAll(".wrap-target").forEach((el) => wrapSmartElement(el, 5, 20));
+
+      // PDF-only visibility toggle via query param
+      const pdfFlag = (getParam("pdf") || "").trim().toLowerCase();
+      if (pdfFlag === "1" || pdfFlag === "true") {
+        document.body.classList.add("msi-pdf");
+      } else {
+        document.body.classList.remove("msi-pdf");
+      }
+    });
+  </script>
+</head>
+
+<body>
+  <div class="table-container">
+    <div class="table-background"></div>
+
+    <!-- =========================
+         SECTION 1: IMAGES ONLY
+    ========================== -->
+    <section id="section1" class="table">
+      <div class="row">
+        <div class="cell">
+         <!-- <img
+            src="https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FLogos%2FHtmTplt%2FwhiteBrideAndGroomInsuite.png?alt=media&token=922435d1-269b-4f16-9c6e-0feb09da3edd"
+            alt="Decorative wedding image"
+          /> -->
+		  <h1>TEMPLATE-19</h1>
+		  
+        </div>
+      </div>
+      <div class="row">
+        <div class="cell">
+        <img src="{{cell4a}}" alt="Invitation image" />
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================
+         SECTION 2: TEXT (PDF-ONLY)
+         Visible ONLY when ?pdf=1 (Puppeteer render).
+         Hidden in normal invitation display.
+    ========================== -->
+    <section id="section2" class="table">
+
+      <!-- Recipient block (PDF standard) -->
+      <div class="row">
+        <div class="cell">
+          <div id="msiRecipientBlock" class="msi-recipient">
+            <!-- These two lines are populated by /invite/msi-recipient-overlay.js in PDF mode -->
+            <div id="msiSpecialGuests" class="line">
+              <b>Special Guest(s):</b> {{cell1a}}
+            </div>
+            <div id="msiToLine" class="line">
+              <b>To:</b> {{cell3a}} • {{cell5a}}
+            </div>
+            <div class="msi-muted">
+              Ticket: <span id="msiTicketId">{{ticketId}}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Invitation Note -->
+      <div class="row">
+        <div class="cell">
+          <h2>Invitation Note</h2>
+          <div class="wrap">{{cell2a}}</div>
+        </div>
+      </div>
+
+      <!-- Host / Couple line -->
+      <div class="row">
+        <div class="cell">
+          <h1>{{cell3a}}</h1>
+        </div>
+      </div>
+
+      <!-- Event 1 (cell5*) -->
+      <div class="row">
+        <div class="cell"><h3>{{cell5a}}</h3></div>
+        <div class="cell">On:<br />{{cell5b}}</div>
+        <div class="cell">At:<br />{{cell5c}}</div>
+        <div class="cell">
+          Address:<br />
+          {{cell5d}}-{{cell5e}}<br />{{cell5f}}
+        </div>
+        <div class="cell"><h6 class="wrap-target">{{cell5g}}</h6></div>
+      </div>
+
+      <!-- MSI:EVENT2-START -->
+      <div class="row" id="msi-event2">
+        <div class="cell"><h3>{{cell6a}}</h3></div>
+        <div class="cell">On:<br />{{cell6b}}</div>
+        <div class="cell">At:<br />{{cell6c}}</div>
+        <div class="cell">
+          Address:<br />
+          {{cell6d}}-{{cell6e}}<br />{{cell6f}}
+        </div>
+        <div class="cell"><h6 class="wrap-target">{{cell6g}}</h6></div>
+      </div>
+      <!-- MSI:EVENT2-END -->
+
+      <!-- MSI:EVENT3-START -->
+      <div class="row" id="msi-event3">
+        <div class="cell"><h3>{{cell7a}}</h3></div>
+        <div class="cell">On:<br />{{cell7b}}</div>
+        <div class="cell">At:<br />{{cell7c}}</div>
+        <div class="cell">
+          Address:<br />
+          {{cell7d}}-{{cell7e}}<br />{{cell7f}}
+        </div>
+        <div class="cell"><h6 class="wrap-target">{{cell7g}}</h6></div>
+      </div>
+      <!-- MSI:EVENT3-END -->
+
+      <!-- QR Code (PDF-only) -->
+      <div class="row">
+        <div class="cell">
+          <h2>QR Code</h2>
+          <div class="msi-qr-wrap">
+            <img id="msiQrImg" class="msi-qr-img" alt="QR code" />
+            <div>
+              <div>Scan to open the invitation online.</div>
+              <div id="msiQrTarget" class="msi-muted"></div>
+              <div class="msi-muted" style="margin-top:6px;">
+                QR includes ticket + invitee (and token if present).
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+  </div>
+
+  <!-- External overlay logic (Recipient lines + QR) -->
+<script src="https://www.myspecialinvitation.com/invite/msi-recipient-overlay.js" defer></script>
+
+
+</body>
+</html>

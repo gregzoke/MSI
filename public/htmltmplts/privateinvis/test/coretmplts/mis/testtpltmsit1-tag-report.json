@@ -1,0 +1,20 @@
+{
+  "template": "testtpltmsit1.html",
+  "profile": "testtpltmsit1",
+  "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\test\\coretmplts\\mis\\testtpltmsit1.html",
+  "replaced": [],
+  "skippedNo": [
+    "bkgImg-2",
+    "h2txt2",
+    "h2txt3",
+    "h2txt4",
+    "heroImg2"
+  ],
+  "yesButMissingInHtml": [
+    "bkgImg-1",
+    "h2txt1",
+    "heroImg1"
+  ],
+  "yesButMissingValue": [],
+  "noButFoundInHtml": []
+}

@@ -129,3 +129,33 @@ token.txt
 
 functions/oauth2-refresh-token-helper.js
 
+# Local backups / scratch areas
+Archives/
+BkUp/
+SandBox/
+TestEnviroNotPublsed/
+WorkShop/
+temp/
+y/
+
+# Generated/local output
+mypdf.pdf
+output.pdf
+desktop.ini
+**/desktop.ini
+
+# Google/Firebase service-account credentials
+functions/support/myspecialinvitation-*.json
+
+# Local backup copies of Functions source
+functions/index-STABLE-before-translations-2026-07-13.js
+functions/index-xxxx.js
+
+# Backup copies of Functions source
+functions/index-STABLE-before-translations-2026-07-13.js
+functions/index-xxxx.js
+
+# Firebase / Google service-account credentials
+functions/support/myspecialinvitation-1c8dd-3113a7bfb6a0.json
+functions/support/myspecialinvitation-dev-3fe0b7ad984f.json
+functions/support/myspecialinvitation-*.json

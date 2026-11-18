@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title data-portal-copy="request">MSI Agent Promo Request</title>
+
+  <style>
+    :root {
+      --bg: #f7f9fc;
+      --card: #ffffff;
+      --text: #17202a;
+      --muted: #5f6c7b;
+      --line: #d9e2ec;
+      --accent: #1f6feb;
+      --danger: #c62828;
+      --success: #1b7f3b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Arial, Helvetica, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .request-shell {
+      max-width: 760px;
+      margin: 40px auto;
+      padding: 16px;
+    }
+
+    .request-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.04);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 2rem;
+    }
+
+    .intro {
+      color: var(--muted);
+      margin: 0 0 24px;
+      line-height: 1.5;
+    }
+
+    .request-card form {
+      display: grid;
+      gap: 16px;
+    }
+
+    .form-row {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-width: 620px;
+    }
+
+    .form-row label {
+      font-weight: 600;
+    }
+
+    .form-row input,
+    .form-row select,
+    .form-row textarea {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font: inherit;
+      background: #fff;
+    }
+
+    .form-row textarea {
+      resize: vertical;
+      min-height: 140px;
+    }
+
+    .form-row small {
+      color: var(--muted);
+    }
+
+    .checkbox-row {
+      max-width: 760px;
+    }
+
+    .checkbox-row label {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-weight: 400;
+      line-height: 1.5;
+    }
+
+    .checkbox-row input[type="checkbox"] {
+      margin-top: 3px;
+      width: auto;
+      flex: 0 0 auto;
+    }
+
+    .actions {
+      margin-top: 8px;
+    }
+
+    button[type="submit"] {
+      border: 0;
+      border-radius: 10px;
+      padding: 12px 18px;
+      background: var(--accent);
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button[disabled] {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .form-message {
+      min-height: 24px;
+      margin-top: 8px;
+      font-weight: 600;
+    }
+
+    .form-message.error {
+      color: var(--danger);
+    }
+
+    .form-message.success {
+      color: var(--success);
+    }
+
+    .tc-link {
+      color: #1d4ed8;
+      text-decoration: none;
+    }
+
+    .tc-link:hover {
+      text-decoration: underline;
+    }
+
+    @media (max-width: 640px) {
+      .request-card {
+        padding: 18px;
+      }
+
+      h1 {
+        font-size: 1.6rem;
+      }
+
+     .page-header {
+      width: 100%;
+      aspect-ratio: 16 / 3;
+      overflow: hidden;
+      border-radius: 16px;
+      margin-bottom: 1rem;
+    }
+
+    .page-header img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+
+    }
+  </style>
+</head>
+<body>
+  <header class="page-header">
+    <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI">
+  </header>
+
+  
+  <main class="request-shell">
+    <section class="request-card">
+      <h1 data-portal-copy="request">MSI Agent Promo Request</h1>
+      <p class="intro" data-portal-copy="request_intro">
+        Request an MSI agent promo code. MSI reviews requests manually and will contact you if approved.
+      </p>
+
+      <form id="agentRequestForm" novalidate>
+        <div class="form-row">
+          <label for="fullName" data-portal-copy="full_name" data-portal-suffix=" *">Full Name *</label>
+          <input id="fullName" name="fullName" type="text" maxlength="100" required>
+        </div>
+
+        <div class="form-row">
+          <label for="email" data-portal-copy="email" data-portal-suffix=" *">Email *</label>
+          <input id="email" name="email" type="email" maxlength="120" required>
+        </div>
+
+        <div class="form-row">
+          <label for="phone" data-portal-copy="phone" data-portal-suffix=" *">Phone / WhatsApp *</label>
+          <input id="phone" name="phone" type="text" maxlength="40" required>
+        </div>
+
+        <div class="form-row">
+          <label for="country" data-portal-copy="country" data-portal-suffix=" *">Country *</label>
+          <input id="country" name="country" type="text" maxlength="60" required>
+        </div>
+
+        <div class="form-row">
+          <label for="companyName" data-portal-copy="company">Company / Organization</label>
+          <input id="companyName" name="companyName" type="text" maxlength="120">
+        </div>
+
+        <div class="form-row">
+          <label for="audience" data-portal-copy="focus" data-portal-suffix=" *">Promotion Focus *</label>
+          <select id="audience" name="audience" required>
+            <option value="" data-portal-copy="choose">Select one</option>
+            <option value="private" data-portal-copy="private">Private Invitations</option>
+            <option value="corporate" data-portal-copy="corporate">Corporate Invitations</option>
+            <option value="both" data-portal-copy="both">Both</option>
+          </select>
+        </div>
+
+        <div class="form-row">
+          <label for="payoutAffiliate" data-portal-copy="payout" data-portal-suffix=" *">Preferred Payout Affiliate *</label>
+          <select id="payoutAffiliate" name="payoutAffiliate" required>
+            <option value="" data-portal-copy="choose">Select one</option>
+            <option value="stripe">Stripe</option>
+            <option value="paypal">PayPal</option>
+            <option value="paystack">Paystack</option>
+            <option value="paga">Paga</option>
+            <option value="jcb">JCB</option>
+            <option value="wechat_pay">WeChat Pay</option>
+            <option value="alipay">Alipay</option>
+            <option value="twint">TWINT</option>
+            <option value="tada">Tada</option>
+            <option value="luckin_coffee">Luckin Coffee</option>
+          </select>
+          <small data-portal-copy="payout_note">Current MSI reference payout currency: EUR.</small>
+        </div>
+
+        <div class="form-row">
+          <label for="note" data-portal-copy="why" data-portal-suffix=" *">Why do you want to become an MSI agent? *</label>
+          <textarea id="note" name="note" rows="5" maxlength="1000" required></textarea>
+        </div>
+
+        <div class="form-row checkbox-row">
+          <label for="acceptedTerms">
+            <input id="acceptedTerms" name="acceptedTerms" type="checkbox" required>
+            <span data-portal-consent>
+              I confirm that the information provided is accurate, I have read and accept the
+              <a class="tc-link" href="/agent/agent-request-tc.pdf" target="_blank" rel="noopener noreferrer" data-portal-copy="terms">
+                terms and conditions
+              </a>,
+              I understand that MSI reviews agent applications manually, that promo code issuance is not guaranteed,
+              and that payouts or commissions apply only to eligible paid sales under MSI rules. *
+            </span>
+          </label>
+        </div>
+
+        <div class="actions">
+          <button id="submitBtn" type="submit" data-portal-copy="submit">Submit Request</button>
+        </div>
+
+        <p id="formMessage" class="form-message" aria-live="polite"></p>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="/agent/agent-request.js?v=20261105-i18n-1"></script>
+</body>
+</html>

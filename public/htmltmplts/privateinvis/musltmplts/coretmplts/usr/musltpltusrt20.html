@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+html,
+body {
+margin: 0;
+padding: 0;
+height: 100%;
+}
+
+body {
+overflow-x: hidden;
+overflow-y: auto;
+}
+
+.invite-shell {
+position: relative;
+width: 100%;
+min-height: 100vh;
+height: auto;
+overflow-x: hidden;
+overflow-y: visible;
+}
+
+.bg-layer-1,
+.bg-layer-2 {
+position: absolute;
+inset: 0;
+background-size: cover;
+background-position: center;
+background-repeat: no-repeat;
+}
+
+.bg-layer-1 {
+background-image: url('bkgImg-1');
+z-index: 0;
+}
+
+.bg-layer-2 {
+background-image: url('');
+z-index: 1;
+pointer-events: none;
+opacity: 0.5;
+
+}
+
+.content {
+position: relative;
+z-index: 2;
+
+min-height: 100vh;
+height: auto;
+
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: flex-start;
+
+padding: 24px;
+box-sizing: border-box;
+overflow: visible;
+}
+
+
+.top-banner {
+width: 78%;
+max-width: 760px;
+
+min-height: 110px;
+height: auto;
+max-height: none;
+
+padding: 18px 28px;
+box-sizing: border-box;
+
+border-radius: 24px;
+background: rgba(255,255,255,0.20);
+box-shadow: 0 10px 24px rgba(0,0,0,0.08);
+opacity: 1;
+
+margin-top: 26px;
+margin-bottom: 24px;
+
+display: flex;
+align-items: center;
+justify-content: center;
+
+overflow: visible;
+text-align: center;
+}
+
+.top-banner h1,
+.top-banner h2,
+.top-banner h3,
+.top-banner h4,
+.top-banner h5,
+.top-banner h6,
+.top-banner p,
+.hero-wrap h1,
+.hero-wrap h2,
+.hero-wrap h3,
+.hero-wrap h4,
+.hero-wrap h5,
+.hero-wrap h6,
+.hero-wrap p {
+display: block;
+
+margin: 0 auto;
+padding: 0;
+
+width: 100%;
+max-width: 100%;
+
+text-align: center;
+white-space: normal;
+overflow-wrap: break-word;
+word-break: normal;
+color: rgb(4, 99, 15);
+line-height: 1.15;
+}
+
+.hero-wrap {
+width: 58%;
+max-width: 100%;
+text-align: center;
+}
+
+.hero-wrap img {
+max-width: 100%;
+max-height: 68vh;
+height: auto;
+display: block;
+margin: 0 auto;
+border-radius: 20px;
+box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+border: 4px solid rgba(255, 255, 255, 0.78);
+object-fit: cover;
+}
+
+.layout-banner-soft .top-banner {
+backdrop-filter: blur(2px);
+}
+
+.layout-banner-tight .hero-wrap {
+width: 58%;
+}
+
+@media (max-width: 768px) {
+html,
+body {
+height: auto;
+min-height: 100%;
+overflow-x: hidden;
+overflow-y: auto;
+}
+
+.invite-shell {
+min-height: 100svh;
+height: auto;
+overflow-x: hidden;
+overflow-y: visible;
+}
+
+.content {
+min-height: 100svh;
+height: auto;
+padding: 18px;
+overflow: visible;
+}
+
+
+
+.hero-wrap {
+width: 92%;
+}
+
+.hero-wrap img {
+max-width: 100%;
+max-height: 54svh;
+height: auto;
+}
+}
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+font-family: 'Great Vibes', cursive;
+font-size: 22px;
+}
+</style>
+</head>
+
+<body class="layout-banner-soft">
+<div class="invite-shell">
+<div class="bg-layer-1"></div>
+<div class="bg-layer-2"></div>
+
+<div class="content">
+<div class="top-banner panel-main">
+<h1>{{tplPrstksgdText}}</h1>
+</div>
+
+<div class="hero-wrap hero-main">
+<img src="{{cell4a}}" alt="Invitation image" /> 
+</div>
+</div>
+</div>
+</body>
+
+</html>

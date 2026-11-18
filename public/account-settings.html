@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  >
+
+  <title
+    data-i18n="account_settings.page_title"
+  >
+    MSI Account Settings
+  </title>
+
+  <link
+    href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css"
+    rel="stylesheet"
+  >
+
+  <link
+    rel="icon"
+    href="/favicon.ico"
+    sizes="any"
+  >
+
+  <style>
+
+    body {
+      background: #f6f8fb;
+      min-height: 100vh;
+    }
+
+
+    .account-shell {
+      width: min(
+        760px,
+        calc(100% - 2rem)
+      );
+
+      margin:
+        2rem auto 4rem;
+    }
+
+
+    .account-card {
+      background: #fff;
+
+      border:
+        1px solid #dee2e6;
+
+      border-radius:
+        16px;
+
+      padding:
+        1.5rem;
+
+      box-shadow:
+        0 6px 24px
+        rgba(0, 0, 0, 0.06);
+    }
+
+
+    .account-header {
+      margin-bottom:
+        1.5rem;
+    }
+
+
+    .account-email {
+      color: #6c757d;
+      word-break: break-word;
+    }
+
+
+    .danger-zone {
+      margin-top:
+        2rem;
+
+      padding:
+        1.25rem;
+
+      border:
+        1px solid #dc3545;
+
+      border-radius:
+        12px;
+
+      background:
+        #fff8f8;
+    }
+
+
+    .danger-zone h2 {
+      color: #b02a37;
+      font-size: 1.25rem;
+    }
+
+
+    /* ADD — DEV account-deletion status/resume panel. */
+    .delete-dev-status {
+      margin-top: 1rem;
+      padding: 1rem;
+      border: 1px dashed #6c757d;
+      border-radius: 10px;
+      background: #fff;
+    }
+
+
+    .delete-dev-status[hidden] {
+      display: none !important;
+    }
+
+
+    .delete-dev-stage-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.4rem 1rem;
+      margin: 0.75rem 0 1rem;
+      padding: 0;
+      list-style: none;
+    }
+
+
+    .delete-dev-stage {
+      color: #6c757d;
+    }
+
+
+    .delete-dev-stage.is-complete {
+      color: #198754;
+      font-weight: 600;
+    }
+
+
+    .delete-warning {
+      background:
+        #fff3f3;
+
+      border-left:
+        4px solid #dc3545;
+
+      padding:
+        1rem;
+
+      border-radius:
+        8px;
+
+      line-height:
+        1.55;
+    }
+
+
+    .delete-overlay {
+      position: fixed;
+      inset: 0;
+
+      z-index: 5000;
+
+      display: none;
+
+      align-items: center;
+      justify-content: center;
+
+      padding:
+        1rem;
+
+      background:
+        rgba(0, 0, 0, 0.56);
+    }
+
+
+    .delete-overlay.is-open {
+      display: flex;
+    }
+
+
+    .delete-dialog {
+      width:
+        min(600px, 100%);
+
+      max-height:
+        calc(100vh - 2rem);
+
+      overflow-y: auto;
+
+      background: #fff;
+
+      border-radius:
+        16px;
+
+      padding:
+        1.5rem;
+
+      box-shadow:
+        0 20px 60px
+        rgba(0, 0, 0, 0.25);
+    }
+
+
+    .delete-step[hidden] {
+      display: none !important;
+    }
+
+
+    .delete-progress-row {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+
+      padding:
+        0.6rem 0;
+
+      border-bottom:
+        1px solid #eee;
+    }
+
+
+    .delete-progress-row:last-child {
+      border-bottom: 0;
+    }
+
+
+    .delete-progress-status {
+      margin-left: auto;
+      font-weight: 600;
+    }
+
+
+    html[dir="rtl"]
+    .delete-progress-status {
+      margin-left: 0;
+      margin-right: auto;
+    }
+
+
+    .success-panel {
+      display: none;
+
+      margin-top:
+        1.5rem;
+
+      padding:
+        1.25rem;
+
+      border:
+        1px solid #198754;
+
+      border-radius:
+        12px;
+
+      background:
+        #f1fff7;
+    }
+
+
+    .success-panel.is-visible {
+      display: block;
+    }
+
+
+    #deleteError {
+      display: none;
+
+      white-space:
+        pre-wrap;
+    }
+
+
+    #deleteError.is-visible {
+      display: block;
+    }
+
+
+    @media
+    (max-width: 576px) {
+
+      .account-shell {
+        width:
+          calc(100% - 1rem);
+
+        margin-top:
+          0.5rem;
+      }
+
+
+      .account-card,
+      .delete-dialog {
+        padding:
+          1rem;
+      }
+
+
+      .delete-dev-stage-list {
+        grid-template-columns: 1fr;
+      }
+
+    }
+
+  </style>
+</head>
+
+
+<body>
+
+  <main class="account-shell">
+
+    <div class="account-card">
+
+      <div class="account-header">
+
+        <h1
+          class="h3"
+          data-i18n="account_settings.heading"
+        >
+          Account Settings
+        </h1>
+
+
+        <p
+          class="account-email mb-0"
+          id="accountEmail"
+        >
+          —
+        </p>
+
+      </div>
+
+
+      <div class="mb-3">
+
+        <a
+          href="/people.html"
+          class="btn btn-outline-primary"
+          data-i18n="account_settings.back"
+        >
+          Back to My Invitations
+        </a>
+
+      </div>
+
+
+      <section
+        class="danger-zone"
+        aria-labelledby="deleteAccountHeading"
+      >
+
+        <h2
+          id="deleteAccountHeading"
+          data-i18n="account_delete.heading"
+        >
+          Delete My MSI Account
+        </h2>
+
+
+        <p
+          data-i18n="account_delete.intro"
+        >
+          Permanently close your MSI account
+          and terminate access to all MSI services.
+        </p>
+
+
+        <button
+          type="button"
+          class="btn btn-danger"
+          id="openDeleteAccount"
+          data-i18n="account_delete.open_button"
+        >
+          Delete My MSI Account
+        </button>
+
+
+        <!-- ADD — visible only on DEV/localhost. -->
+        <div
+          id="deleteDevStatus"
+          class="delete-dev-status"
+          aria-live="polite"
+          hidden
+        >
+
+          <div class="small text-uppercase fw-bold text-secondary" data-i18n="account_delete.status.title">
+            DEV deletion status
+          </div>
+
+
+          <div class="mt-1">
+            <span data-i18n="account_delete.status.current">Current status:</span>
+            <strong id="deleteDevStatusText">Checking…</strong>
+          </div>
+
+
+          <ul
+            id="deleteDevStageList"
+            class="delete-dev-stage-list"
+            aria-label="Account deletion stages"
+            data-i18n-aria-label="account_delete.status.stages_aria"
+          >
+            <li class="delete-dev-stage" data-delete-stage="prepared" data-delete-label-key="account_delete.status.stage.prepared">○ Prepared</li>
+            <li class="delete-dev-stage" data-delete-stage="rtdb_deleted" data-delete-label-key="account_delete.status.stage.rtdb">○ RTDB</li>
+            <li class="delete-dev-stage" data-delete-stage="firestore_deleted" data-delete-label-key="account_delete.status.stage.firestore">○ Firestore</li>
+            <li class="delete-dev-stage" data-delete-stage="storage_deleted" data-delete-label-key="account_delete.status.stage.storage">○ Storage</li>
+            <li class="delete-dev-stage" data-delete-stage="drive_deleted" data-delete-label-key="account_delete.status.stage.drive">○ Google Drive</li>
+            <li class="delete-dev-stage" data-delete-stage="completed" data-delete-label-key="account_delete.status.stage.auth">○ Firebase Auth</li>
+          </ul>
+
+
+          <button
+            type="button"
+            class="btn btn-sm btn-outline-danger"
+            id="resumeDeleteAccount"
+            data-i18n="account_delete.status.resume"
+            hidden
+          >
+            Resume Account Deletion
+          </button>
+
+
+          <div
+            id="deleteDevStatusError"
+            class="small text-danger mt-2"
+            hidden
+          ></div>
+
+        </div>
+
+      </section>
+
+
+      <section
+        id="deleteSuccess"
+        class="success-panel"
+        aria-live="polite"
+      >
+
+        <h2
+          class="h5"
+          data-i18n="account_delete.success_heading"
+        >
+          Account deleted
+        </h2>
+
+
+        <p
+          data-i18n="account_delete.success_text"
+        >
+          Your MSI account has been permanently
+          deleted and access to MSI,
+          SaveMySiDate and MSIQRCode has ended.
+        </p>
+
+
+        <button
+          type="button"
+          class="btn btn-primary"
+          id="returnToLogin"
+          data-i18n="account_delete.return_login"
+        >
+          Return to Login
+        </button>
+
+      </section>
+
+    </div>
+
+  </main>
+
+
+  <!-- =========================================================
+       DELETE ACCOUNT MODAL
+       ========================================================= -->
+
+  <div
+    id="deleteAccountOverlay"
+    class="delete-overlay"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="deleteDialogTitle"
+  >
+
+    <div class="delete-dialog">
+
+
+      <!-- =====================================================
+           STEP 1 — WARNING
+           ===================================================== -->
+
+      <section
+        id="deleteStep1"
+        class="delete-step"
+      >
+
+        <h2
+          id="deleteDialogTitle"
+          class="h4"
+          data-i18n="account_delete.modal_heading"
+        >
+          Delete My MSI Account
+        </h2>
+
+
+        <div
+          class="delete-warning mt-3"
+          data-i18n="account_delete.warning"
+        >
+          This action cannot be undone.
+          Are you sure you want to permanently
+          delete your MSI account?
+          Your MSI, SaveMySiDate and MSIQRCode
+          access will be terminated.
+          Personal service data will be deleted
+          or anonymized where applicable.
+        </div>
+
+
+        <div
+          class="d-flex gap-2
+                 justify-content-end mt-4"
+        >
+
+          <button
+            type="button"
+            class="btn btn-outline-secondary"
+            id="cancelDeleteStep1"
+            data-i18n="account_delete.cancel"
+          >
+            Cancel
+          </button>
+
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="continueDeleteStep1"
+            data-i18n="account_delete.continue"
+          >
+            Continue
+          </button>
+
+        </div>
+
+      </section>
+
+
+      <!-- =====================================================
+           STEP 2 — REAUTHENTICATION
+           ===================================================== -->
+
+      <section
+        id="deleteStep2"
+        class="delete-step"
+        hidden
+      >
+
+        <h2
+          class="h4"
+          data-i18n="account_delete.reauth_heading"
+        >
+          Confirm Your Identity
+        </h2>
+
+
+        <p
+          data-i18n="account_delete.reauth_text"
+        >
+          Re-enter your password before continuing.
+        </p>
+
+
+        <div class="mb-3">
+
+          <label
+            for="deletePassword"
+            class="form-label"
+            data-i18n="account_delete.password"
+          >
+            Password
+          </label>
+
+
+          <input
+            type="password"
+            class="form-control"
+            id="deletePassword"
+            autocomplete="current-password"
+          >
+
+        </div>
+
+
+        <div class="form-check mb-3">
+
+          <input
+            class="form-check-input"
+            type="checkbox"
+            id="deleteUnderstand"
+          >
+
+
+          <label
+            class="form-check-label"
+            for="deleteUnderstand"
+            data-i18n="account_delete.understand"
+          >
+            I understand that this action
+            cannot be undone.
+          </label>
+
+        </div>
+
+
+        <div class="mb-3">
+
+          <label
+            for="deleteConfirmationText"
+            class="form-label"
+            data-i18n="account_delete.type_delete_label"
+          >
+            Type DELETE to confirm
+          </label>
+
+
+          <input
+            type="text"
+            class="form-control"
+            id="deleteConfirmationText"
+            autocomplete="off"
+            spellcheck="false"
+          >
+
+        </div>
+
+
+        <div
+          class="d-flex gap-2
+                 justify-content-end"
+        >
+
+          <button
+            type="button"
+            class="btn btn-outline-secondary"
+            id="backDeleteStep2"
+            data-i18n="account_delete.back"
+          >
+            Back
+          </button>
+
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="verifyDeletePassword"
+            data-i18n="account_delete.verify_identity"
+          >
+            Verify and Continue
+          </button>
+
+        </div>
+
+      </section>
+
+
+      <!-- =====================================================
+           STEP 3 — FINAL CONFIRMATION
+           ===================================================== -->
+
+      <section
+        id="deleteStep3"
+        class="delete-step"
+        hidden
+      >
+
+        <h2
+          class="h4 text-danger"
+          data-i18n="account_delete.final_heading"
+        >
+          Final Confirmation
+        </h2>
+
+
+        <p
+          class="mt-3"
+          data-i18n="account_delete.final_text"
+        >
+          Your identity has been confirmed.
+          Selecting the button below will begin
+          permanent account deletion.
+        </p>
+
+
+        <div
+          class="delete-warning"
+          data-i18n="account_delete.final_warning"
+        >
+          After deletion, you will no longer
+          be able to access MSI, SaveMySiDate
+          or MSIQRCode with this account.
+        </div>
+
+
+        <div
+          class="d-flex gap-2
+                 justify-content-end mt-4"
+        >
+
+          <button
+            type="button"
+            class="btn btn-outline-secondary"
+            id="cancelFinalDelete"
+            data-i18n="account_delete.cancel"
+          >
+            Cancel
+          </button>
+
+
+          <button
+            type="button"
+            class="btn btn-danger"
+            id="finalDeleteAccount"
+            data-i18n="account_delete.final_button"
+          >
+            Permanently Delete My MSI Account
+          </button>
+
+        </div>
+
+      </section>
+
+
+      <!-- =====================================================
+           STEP 4 — BACKEND DELETION
+           ===================================================== -->
+
+      <section
+        id="deleteStep4"
+        class="delete-step"
+        hidden
+      >
+
+        <h2
+          class="h4"
+          data-i18n="account_delete.progress_heading"
+        >
+          Deleting Your Account
+        </h2>
+
+
+        <p
+          data-i18n="account_delete.progress_text"
+        >
+          Please keep this page open until
+          the process is complete.
+        </p>
+
+
+        <div
+          class="delete-progress-row"
+        >
+          <span
+            data-i18n="account_delete.progress.prepare"
+          >
+            Preparing account deletion
+          </span>
+
+          <span
+            id="progressPrepare"
+            class="delete-progress-status"
+          >
+            …
+          </span>
+        </div>
+
+
+        <div
+          class="delete-progress-row"
+        >
+          <span
+            data-i18n="account_delete.progress.data"
+          >
+            Removing service data
+          </span>
+
+          <span
+            id="progressData"
+            class="delete-progress-status"
+          >
+            …
+          </span>
+        </div>
+
+
+        <div
+          class="delete-progress-row"
+        >
+          <span
+            data-i18n="account_delete.progress.verify"
+          >
+            Verifying deletion
+          </span>
+
+          <span
+            id="progressVerify"
+            class="delete-progress-status"
+          >
+            …
+          </span>
+        </div>
+
+
+        <div
+          class="delete-progress-row"
+        >
+          <span
+            data-i18n="account_delete.progress.auth"
+          >
+            Closing account access
+          </span>
+
+          <span
+            id="progressAuth"
+            class="delete-progress-status"
+          >
+            …
+          </span>
+        </div>
+
+
+        <div
+          id="deleteError"
+          class="alert alert-danger mt-3"
+          role="alert"
+          aria-live="assertive"
+        ></div>
+
+      </section>
+
+    </div>
+
+  </div>
+
+
+  <script
+    type="module"
+    src="/account-settings.js"
+  ></script>
+
+</body>
+</html>

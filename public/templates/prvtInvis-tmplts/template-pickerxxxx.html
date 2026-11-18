@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Select Template</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 16px;
+      background: #fff;
+      color: #222;
+    }
+
+    .toolbar {
+      margin-bottom: 12px;
+    }
+
+    .gallery-container {
+      display: block;
+      white-space: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 1rem;
+      max-width: 100%;
+    }
+
+    .template {
+      display: inline-block;
+      vertical-align: top;
+      margin-right: 12px;
+      border: 2px solid transparent;
+      border-radius: 12px;
+      transition: all .2s ease-in-out;
+      background: #fff;
+      padding: 8px;
+    }
+
+    .template:hover {
+      border-color: #bbb;
+      box-shadow: 0 0 6px rgba(0,0,0,.15);
+    }
+
+    .template.selected {
+      border-color: #007bff;
+      box-shadow: 0 0 10px rgba(0,123,255,.4);
+      transform: scale(1.02);
+    }
+
+    .template.peek {
+      border-color: #94b9ff;
+      box-shadow: 0 0 8px rgba(0,123,255,.22);
+    }
+
+    .gallery-item {
+      width: 200px;
+      height: 120px;
+      object-fit: cover;
+      border: 2px solid #ccc;
+      padding: 5px;
+      cursor: pointer;
+      display: block;
+      background: #fff;
+    }
+
+    .radio-wrapper {
+      display: block;
+      text-align: center;
+      margin-top: .25rem;
+    }
+
+    .tmpl-label {
+      margin-top: 6px;
+      font-size: 12px;
+      color: #444;
+      text-align: center;
+      word-break: break-all;
+      white-space: normal;
+      width: 200px;
+    }
+
+    .preview-wrap {
+      margin: 18px 0;
+      display: flex;
+      justify-content: center;
+    }
+
+    .preview-card {
+      display: inline-block;
+      border: 2px solid transparent;
+      border-radius: 12px;
+      padding: 8px;
+      background: #fff;
+      box-shadow: 0 0 6px rgba(0,0,0,.08);
+    }
+
+    .preview-card img {
+      max-width: min(100%, 820px);
+      height: auto;
+      display: block;
+    }
+
+    .template-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      margin-top: 14px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 200px;
+      height: 50px;
+      padding: 0 18px;
+      border-radius: 8px;
+      text-decoration: none;
+      border: 1px solid #c8c8c8;
+      background: #f7f7f7;
+      color: #222;
+      cursor: pointer;
+      transition: all .18s ease-in-out;
+      font-size: 15px;
+    }
+
+    .btn:hover {
+      box-shadow: 0 0 8px rgba(0,0,0,.14);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary {
+      background: #0d6efd;
+      color: #fff;
+      border-color: #0d6efd;
+    }
+
+    .btn-primary.btn-active {
+      box-shadow: 0 0 10px rgba(0,123,255,.35);
+    }
+
+    .btn-secondary {
+      background: #ececec;
+      color: #222;
+      border-color: #bfbfbf;
+    }
+
+    .btn:disabled {
+      opacity: .55;
+      cursor: not-allowed;
+      transform: none;
+      box-shadow: none;
+    }
+
+    .heading {
+      text-align: center;
+      margin: 8px 0 4px;
+    }
+
+    .subheading,
+    .hint {
+      text-align: center;
+      margin: 0 0 8px;
+      color: #444;
+    }
+
+    .empty-state,
+    .error-box {
+      text-align: center;
+      padding: 20px;
+      color: #666;
+    }
+
+    .error-box {
+      display: none;
+      color: #a32121;
+      font-weight: 600;
+    }
+
+    .footer-brand {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 30px;
+    }
+
+    .footer-brand img {
+      width: 250px;
+      height: 200px;
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <a href="/people.html?section=wedding" class="btn btn-secondary" id="closeBtn">← Return to Invitation Form</a>
+  </div>
+
+  <h2 class="heading" id="pageHeading">Select Template</h2>
+  <h4 class="subheading" id="pageSubHeading">(and confirm your selection at the bottom)</h4>
+  <h5 class="hint" id="previewHint">Click any image for a better view.</h5>
+
+  <div id="errorBox" class="error-box"></div>
+
+  <form id="templateForm" onsubmit="return false;">
+    <div id="gallery" class="gallery-container"></div>
+
+    <div class="preview-wrap">
+      <div class="preview-card">
+        <img id="previewImg" src="" alt="Preview">
+      </div>
+    </div>
+
+    <div class="template-actions">
+      <button id="confirmBtn" class="btn btn-primary" type="button" disabled>✅ <b>Confirm Selection</b></button>
+      <button id="cancelBtn" class="btn btn-secondary" type="button">Cancel</button>
+    </div>
+  </form>
+
+  <div class="footer-brand">
+    <a id="cpsLink" href="https://www.cloudpeoplesoft.com/home">
+      <img id="cpsLogo" src="" alt="Logo">
+    </a>
+  </div>
+
+  <script type="module" src="/modules/template-picker.js"></script>
+</body>
+</html>

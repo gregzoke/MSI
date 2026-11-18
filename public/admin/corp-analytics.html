@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Corporate Invitation Analytics</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      margin: 0;
+      padding: 24px;
+      background: #f4f6f8;
+      color: #111827;
+    }
+    .page {
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+
+    .actions button,
+    .actions a {
+    text-decoration: none;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #111827;
+    color: white;
+    font-weight: 600;
+    border: none;
+    cursor: pointer;
+    display: inline-block;
+    }
+
+    .title h1 {
+      margin: 0;
+      font-size: 28px;
+    }
+    .title p {
+      margin: 6px 0 0;
+      color: #6b7280;
+    }
+    .actions a {
+      text-decoration: none;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: #111827;
+      color: white;
+      font-weight: 600;
+      display: inline-block;
+    }
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+    .cards {
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      margin-bottom: 20px;
+    }
+    .card {
+      background: white;
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: #6b7280;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    .metric {
+      font-size: 30px;
+      font-weight: 700;
+    }
+    .submetric {
+      margin-top: 8px;
+      color: #6b7280;
+      font-size: 14px;
+    }
+    .two-col {
+      grid-template-columns: 1.4fr 1fr;
+      margin-bottom: 20px;
+    }
+    .section-title {
+      margin: 0 0 14px;
+      font-size: 18px;
+    }
+    .bar-row {
+      margin-bottom: 12px;
+    }
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 14px;
+    }
+    .bar-track {
+      height: 12px;
+      background: #e5e7eb;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: #2563eb;
+      border-radius: 999px;
+    }
+    .table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    .table th, .table td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid #e5e7eb;
+      vertical-align: top;
+    }
+    .muted {
+      color: #6b7280;
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #eef2ff;
+      color: #3730a3;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    @media (max-width: 900px) {
+      .two-col { grid-template-columns: 1fr; }
+    }
+
+     .page-header {
+      width: 100%;
+      aspect-ratio: 16 / 3;
+      overflow: hidden;
+      border-radius: 16px;
+      margin-bottom: 1rem;
+    }
+
+    .page-header img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+
+
+  </style>
+</head>
+<body>
+<div class="page-shell">
+   <header class="page-header">
+    <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI banner">
+   </header
+
+
+  <div class="page">
+    <div class="topbar">
+      <div class="title">
+        <h1 id="pageTitle">Corporate Invitation Analytics</h1>
+        <p id="pageSubtitle">Loading analytics...</p>
+      </div>
+<div class="actions" style="display:flex; gap:10px; flex-wrap:wrap;">
+  <button id="shareAnalyticsBtn" type="button">Share</button>
+  <button id="downloadRsvpCsvBtn" type="button">Download RSVP CSV</button>
+  <a id="backToHostAdmin" href="#">Back to Host Admin</a>
+</div>
+    </div>
+
+    <div class="grid cards">
+      <div class="card"><h3>Total Invitees</h3><div class="metric" id="metricInvitees">0</div><div class="submetric">Guest list count</div></div>
+      <div class="card"><h3>Total RSVP</h3><div class="metric" id="metricRsvp">0</div><div class="submetric">Responses received</div></div>
+      <div class="card"><h3>Attending Yes</h3><div class="metric" id="metricYes">0</div><div class="submetric">Confirmed attendance</div></div>
+      <div class="card"><h3>Livestream</h3><div class="metric" id="metricLivestream">No</div><div class="submetric">Host livestream setting</div></div>
+      <div class="card"><h3>Virtual</h3><div class="metric" id="metricVirtual">0</div><div class="submetric">Attendance type</div></div>
+      <div class="card"><h3>In Person</h3><div class="metric" id="metricInPerson">0</div><div class="submetric">Attendance type</div></div>
+    </div>
+
+    <div class="grid two-col">
+      <div class="card">
+        <h2 class="section-title">Relationship Breakdown</h2>
+        <div id="relationshipBars"></div>
+      </div>
+      <div class="card">
+        <h2 class="section-title">Attendance Overview</h2>
+        <div id="attendanceBars"></div>
+      </div>
+    </div>
+
+    <div class="grid two-col">
+      <div class="card">
+        <h2 class="section-title">Location Summary</h2>
+        <table class="table">
+          <thead>
+            <tr><th>Country / City</th><th>Count</th></tr>
+          </thead>
+          <tbody id="locationTable"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2 class="section-title">Corporate Event Summary</h2>
+        <table class="table">
+          <tbody>
+            <tr><th>Ticket</th><td id="summaryTicket">—</td></tr>
+            <tr><th>Invitation Type</th><td id="summaryType">—</td></tr>
+            <tr><th>Primary Name</th><td id="summaryName">—</td></tr>
+            <tr><th>Comment</th><td id="summaryComment">—</td></tr>
+            <tr><th>Payment</th><td id="summaryPayment">—</td></tr>
+            <tr><th>Latest News</th><td id="summaryNews">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+        <div class="card" style="margin-bottom:16px;">
+    <h2 class="section-title">RSVP Filters</h2>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px;">
+        <input id="filterSearch" type="text" placeholder="Search name, company, email..." />
+        <select id="filterRelationship">
+        <option value="">All relationships</option>
+        <option value="client">Client</option>
+        <option value="customer">Customer</option>
+        <option value="supplier">Supplier</option>
+        <option value="partner">Partner</option>
+        <option value="others">Others</option>
+        </select>
+        <select id="filterAttending">
+        <option value="">All attendance replies</option>
+        <option value="yes">Yes</option>
+        <option value="no">No</option>
+        </select>
+        <select id="filterAttendanceType">
+        <option value="">All attendance types</option>
+        <option value="virtual">Virtual</option>
+        <option value="in_person">In person</option>
+        </select>
+    </div>
+    </div>
+
+    <div class="card">
+      <h2 class="section-title">Detailed RSVP Register</h2>
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Company</th>
+            <th>Relationship</th>
+            <th>Attending</th>
+            <th>Attendance Type</th>
+            <th>Country / City</th>
+            <th>Updates</th>
+          </tr>
+        </thead>
+        <tbody id="detailTable"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script type="module" src="./corp-analytics.js"></script>
+</body>
+</html>

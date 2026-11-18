@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+html,
+body {
+margin: 0;
+padding: 0;
+
+height: auto;
+min-height: 100%;
+}
+
+body {
+overflow-x: hidden;
+overflow-y: auto;
+}
+
+.invite-shell {
+position: relative;
+width: 100%;
+
+/*
+Increase this to give the desktop template more vertical space.
+Try 125vh, 135vh, or 145vh.
+*/
+min-height: 135vh;
+height: auto;
+
+overflow: hidden;
+}
+
+.bg-layer-1,
+.bg-layer-2 {
+position: absolute;
+inset: 0;
+background-size: cover;
+background-position: center;
+background-repeat: no-repeat;
+}
+
+.bg-layer-1 {
+background-image: url('bkgImg-1');
+z-index: 0;
+}
+
+.bg-layer-2 {
+background-image: url('');
+z-index: 1;
+pointer-events: none;
+opacity: 0.78;
+}
+
+.content {
+position: relative;
+z-index: 2;
+
+/*
+Match this with .invite-shell desktop height.
+*/
+min-height: 100vh;
+height: auto;
+
+width: 100%;
+
+display: flex;
+align-items: center;
+justify-content: center;
+
+
+padding: 24px;
+box-sizing: border-box;
+}
+
+
+ /* Gives safe space inside the frame 
+  padding: 70px 24px 58px;   
+  box-sizing: border-box;
+}
+*/
+.center-stack { /*This makes the three objects behave as one centered group.*/
+width: min(92vw, 860px);
+
+/*
+Let the outer page provide height.
+This prevents the stack from fighting the larger desktop canvas.
+*/
+min-height: auto;
+
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: center;
+
+gap: clamp(10px, 2svh, 22px);
+
+margin-left: auto;
+margin-right: auto;
+
+box-sizing: border-box;
+}
+
+.split-shell {
+width: 100%;
+max-width: 980px; /* this is main contributor for image and text box certering here (reduced from 1100 to center)*/
+display: grid;
+grid-template-columns: 1.15fr 0.85fr;
+align-items: center;
+gap: 36px;
+}
+
+.hero-image-stage { /* keep Hero image: center inside its own box. This prevents large images from pushing the layout down.*/
+display: grid;
+place-items: center;
+
+margin-left: auto;
+margin-right: auto;
+
+/*
+Use visible so the image/shadow is not clipped.
+The image itself is still constrained by max-width/max-height.
+*/
+overflow: visible;
+box-sizing: border-box;
+}
+
+/* First / main hero image */
+.hero-image-stage-primary {
+width: min(82vw, 620px);
+height: min(34svh, 320px);
+}
+
+/* Second hero image — roughly half the first */
+.hero-image-stage-secondary {
+width: min(46vw, 310px);
+height: min(17svh, 160px);
+
+/*
+Pushes the smaller image downward without overlap.
+Increase this value if you want it lower.
+*/
+margin-top: clamp(80px, 25svh, 180px);
+
+/*Or lower: margin-top: clamp(48px, 7svh, 110px);
+If the whole stack becomes too tall
+
+Reduce the general stack gap slightly:
+
+Find
+.center-stack {
+gap: clamp(18px, 3svh, 34px);
+}
+Replace with
+.center-stack {
+gap: clamp(10px, 2svh, 22px);
+}
+
+Then let the second image’s own margin-top control the separation.
+
+So the rule is:
+
+Use margin-top for spacing.
+Avoid translateY when you need non-overlapping layout space.
+*/
+}
+
+.hero-image-stage img {
+display: block;
+
+max-width: 100%;
+max-height: 100%;
+
+width: auto;
+height: auto;
+
+object-fit: contain;
+object-position: center center;
+
+margin: auto;
+}
+
+
+
+
+
+.hero-side,
+.accent-side {
+display: flex;
+align-items: center;
+justify-content: center;
+min-height: 320px;
+}
+
+.hero-wrap {
+width: 100%;
+max-width: 100%;
+text-align: center;
+}
+
+.hero-wrap img {
+max-width: 70%;
+height: auto;
+display: block;
+margin: 0 auto;
+border-radius: 18px;
+box-shadow: 0 10px 35px rgba(0,0,0,0.20);
+border: 8px solid rgba(255,255,255,0.75);
+}
+
+.hero-wrap h1,
+.hero-wrap h2,
+.hero-wrap h3,
+.hero-wrap h4,
+.hero-wrap h5,
+.hero-wrap h6,
+.hero-wrap p {
+margin-left: auto;
+margin-right: auto;
+text-align: center;
+max-width: min(80%, 760px);
+overflow-wrap: break-word;
+line-height: 1.15;
+}
+
+
+
+.accent-box {
+width: min(92%, 560px);
+min-height: 120px;
+
+margin-left: auto;
+margin-right: auto;
+
+padding: 22px 26px;
+box-sizing: border-box;
+
+border-radius: 42px;
+background: rgba(248, 245, 228, 0.78);
+box-shadow: 0 8px 24px rgba(75, 146, 209, 0.4);
+
+display: flex;
+align-items: center;
+justify-content: center;
+
+text-align: center;
+overflow: visible;
+
+opacity: 1;
+visibility: visible;
+}
+
+.accent-text-group {
+width: 100%;
+
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: center;
+
+gap: 0.35em;
+text-align: center;
+}
+
+.accent-text-group h2,
+.accent-text-group h3 {
+margin: 0;
+padding: 0;
+
+max-width: 100%;
+line-height: 1.25;
+
+white-space: normal;
+overflow-wrap: anywhere;
+word-break: break-word;
+}
+
+
+
+
+
+
+.layout-center .hero-side { order: 2; }
+.layout-left .accent-side { order: 2; }
+
+@media (max-width: 768px) {
+html,
+body {
+height: auto;
+min-height: 100%;
+overflow-x: hidden;
+overflow-y: auto;
+}
+
+body {
+overflow-y: auto;
+}
+
+.invite-shell {
+min-height: 100svh;
+height: auto;
+overflow-x: hidden;
+overflow-y: visible;
+}
+
+.content {
+min-height: 100svh;
+height: auto;
+
+padding: 16px;
+overflow: visible;
+}
+
+.center-stack {
+width: 100%;
+min-height: calc(100svh - 32px);
+
+gap: 14px;
+}
+
+.accent-box {
+width: 92%;
+min-height: 96px;
+
+padding: 18px 16px;
+border-radius: 32px;
+}
+
+.hero-image-stage-primary {
+width: 86vw;
+height: 30svh;
+}
+
+.hero-image-stage-secondary {
+width: 58vw;
+height: 15svh;
+margin-top: clamp(20px, 4svh, 48px);
+}
+
+.accent-text-group h2,
+.accent-text-group h3,
+.bottom-text-box h2,
+.bottom-text-box h3 {
+font-size: clamp(20px, 6vw, 34px);
+line-height: 1.2;
+}
+}
+
+.hero-wrap h1,
+.hero-wrap h2,
+.hero-wrap h3,
+.hero-wrap h4,
+.hero-wrap h5,
+.hero-wrap h6,
+.hero-wrap p,
+.accent-box h1,
+.accent-box h2,
+.accent-box h3,
+.accent-box h4,
+.accent-box h5,
+.accent-box h6,
+.accent-box p,
+.accent-box span {
+max-width: 100%;
+line-height: 1.35;
+
+white-space: normal;
+overflow-wrap: anywhere;
+word-break: break-word;
+}
+}
+
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+font-family: 'Great Vibes', cursive;
+font-size: 22px;
+}
+</style>
+</head>
+<body class="layout-center">
+<div class="invite-shell">
+<div class="bg-layer-1"></div>
+<div class="bg-layer-2"></div>
+
+<div class="content">
+<div class="center-stack">
+
+<div class="accent-box accent-soft">
+<div class="accent-text-group">
+<h2>{{tplPrstksgdText}}</h2>
+</div>
+</div>    
+
+<div class="hero-image-stage hero-image-stage-primary hero-main">
+<img src="{{cell4a}}" alt="Invitation image" />  
+</div>
+
+
+
+</div>
+</div>
+</div>
+</body>
+</html>

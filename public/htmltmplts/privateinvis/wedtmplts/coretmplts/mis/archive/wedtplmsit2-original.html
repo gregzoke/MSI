@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+ <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no"> <!--This is for the button-->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    @page {
+      size: A4;
+      margin: 0;
+    }
+
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+    }
+
+    .table-container {
+      width: 794px;
+      height: 1123px;
+      /* 👈 Important change */
+      background-color: #ffffff;
+      background-image: url('https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FBackground-imgs%2F2-seats-flwrs.png?alt=media&token=babe3391-70f2-44f6-a9d4-611cc6c335da');
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      box-sizing: border-box;
+      padding: 40px;
+      page-break-inside: avoid;
+      /* 👈 Prevent page split */
+    }
+
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .cell {
+      flex: 1;
+      min-width: 150px;
+      padding: 12px;
+      box-sizing: border-box;
+      background-color: rgba(255, 255, 255, 0.95);
+      text-align: center;
+    }
+
+    .cell img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+
+    .wrap-target {
+      word-wrap: break-word;
+    }
+  </style>
+</head>
+
+<body>
+  <!--<div class="table-container">-->
+  <section class="table-container">
+    <div class="row">
+     
+           
+    </div>
+    <div class="row">
+      
+        <h2>{{cell2a}}</h2>
+     
+    </div>
+    
+    <div class="row">
+   <img src="https://firebasestorage.googleapis.com/v0/b/myspecialinvitation-1c8dd.firebasestorage.app/o/public%2FBackground-imgs%2FwhiteFlowers-2.png?alt=media&token=e3fc3c07-d5eb-4f44-b62e-23a832832e8d" alt="Photo" style="max-width:100%;height:auto;"> 
+<!-- <img src="{{cellimg01}}" alt="Photo" style="max-width:100%;height:auto;"> -->
+
+<h1>{{cell3a}}</h1>
+      </div>
+
+    
+      <div class="row">
+      <h3>{{cell5a}}</h3>
+        <div class="cell">On:<br>{{cell5b}}</div>
+        <div class="cell">At:<br>{{cell5c}}</div>
+        <div class="cell">Address:<br>{{cell5d}}-{{cell5e}}<br>{{cell5f}}</div>
+        <div class="cell">{{cell5g}}</div> 
+         <h6 class="wrap-target"></h6>
+      </div> 
+  
+<!-- MSI:EVENT2-START -->
+    <div class="row" id="msi-event2">
+   <h3>{{cell6a}}</h3> 
+    <div class="cell">On:<br>{{cell6b}}</div> 
+    <div class="cell">At:<br>{{cell6c}}</div> 
+    <div class="cell">Address:<br>{{cell6d}}-{{cell6e}}<br>{{cell6f}}</div>
+    <div class="cell">{{cell6g}}</div> 
+    <h6 class="wrap-target"></h6>
+    </div> 
+<!-- MSI:EVENT2-END -->
+ 
+<!-- MSI:EVENT3-START -->
+    <div class="row" id="msi-event3">
+    <h3>{{cell7a}}</h3> 
+    <div class="cell">On:<br>{{cell7b}}</div> 
+    <div class="cell">At:<br>{{cell7c}}</div> 
+    <div class="cell">Address:<br>{{cell7d}}-{{cell7e}}<br>{{cell7f}}</div>
+    <div class="cell">{{cell7g}}</div> 
+    <h6 class="wrap-target"></h6>
+    </div>
+<!-- MSI:EVENT3-END -->
+
+    
+<!-- Old solution
+<div class="row">
+  <div class="cell">For more details regarding this event, please follow the link:</div>
+  <div class="cell"><div class="child">
+
+
+  <a href="{{cell8a}}" class="btn btn-primary" target="_blank"><h5 data-i18n="GoToCorp">More Details</h5></a>
+  </div></div> 
+ </div>
+  </div>
+  -->    
+<div class="row">
+  <div class="cell">More details (website active, downloadable invitation pdfs ready) will be sent to you via email shortly.<br>Thank you for trusting MySpecialInvitation.</div> <!--(STD-comment) -->
+  <div class="cell"><div class="child">
+
+<!--href="#" is just a placeholder (will be added dynamically).
+    data-ticket-id="{{ticketId}}" is how the JS knows which 
+    ticket to look up in RTDB
+-->
+
+<a id="moreDetailsBtn"
+   data-ticket-id="{{ticketId}}"
+   href="#"
+   class="btn btn-primary disabled"
+   tabindex="-1"
+   aria-disabled="true"
+   style="pointer-events: none;">
+  <h5 data-i18n="GoToCorp">Go to related website</h5>
+</a>
+
+
+  </div></div> <!--link to more details, with no quotes: https://www.myspecialinvitation.com/corporate-invitations)-->
+ </div>
+ </div>
+  </div>
+   
+  </section>
+</body>
+
+</html>

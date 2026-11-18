@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Preparing invitation…</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font: 14px system-ui, -apple-system, Segoe UI, Roboto, Arial; padding: 16px; }
+  </style>
+</head>
+<body>
+  <h3>Preparing your invitation…</h3>
+  <p>Please keep this tab open. It will close automatically.</p>
+
+  <script type="module">
+    import { handleFinalSubmission } from "/modules/submit-handler.js";
+
+    // Only accept messages from same origin
+    const ORIGIN = location.origin;
+
+    window.addEventListener("message", async (ev) => {
+      if (ev.origin !== ORIGIN) return;
+
+      const { templateId, uid, placeholders, doNotEscape } = ev.data || {};
+      if (!templateId || !placeholders) {
+        window.opener?.postMessage({ ok:false, error:"Bad payload" }, ORIGIN);
+        return;
+      }
+
+      try {
+        // object in -> URL string out
+        const mergedUrl = await handleFinalSubmission({
+          templateId,
+          uid,
+          placeholders,
+          doNotEscape,
+        });
+
+        if (!mergedUrl) {
+          window.opener?.postMessage({ ok:false, error:"No URL returned" }, ORIGIN);
+          return;
+        }
+
+        // Open the result *from this runner window* (most robust)
+        window.location.replace(mergedUrl);
+
+        // Optional: also notify the opener
+        window.opener?.postMessage({ ok:true, url: mergedUrl }, ORIGIN);
+      } catch (err) {
+        console.error("runner error:", err);
+        window.opener?.postMessage({ ok:false, error:String(err?.message||err) }, ORIGIN);
+        // stay open so the user can read the message if needed
+      }
+    });
+
+    // Tell the opener we’re ready to receive the payload
+    window.opener?.postMessage({ ready:true }, ORIGIN);
+  </script>
+</body>
+</html>

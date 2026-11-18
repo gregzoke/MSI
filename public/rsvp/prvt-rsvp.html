@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title data-i18n="rsvp.private.page_title">RSVP – Private Invitation</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      padding: 1.5rem;
+      background: #f3f4f6;
+      text-align: left;
+    }
+
+    .topbar-right{
+      display:flex;
+      align-items:center;
+      justify-content:flex-end;
+      gap:10px;
+      width:min(640px, 100%);
+      margin:0 auto 1rem;
+    }
+
+    .stack{
+      display:flex;
+      flex-direction:column;
+      gap:4px;
+    }
+
+    @media (max-width: 600px){
+      .topbar-right{ flex: 1 1 100%; width:100%; }
+      .topbar-right select{ width:100%; }
+    }
+
+    #rsvpContainer {
+      margin-top: 1rem;
+      border-radius: 16px;
+      background: #ffffff;
+      padding: 1.75rem 1.5rem 1.75rem;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+      text-align: left;
+    }
+
+    h1 {
+      margin-top: 1.25rem;
+      margin-bottom: 0.25rem;
+    }
+
+    #rsvpSubtitle {
+      margin-top: 0;
+      margin-bottom: 1.25rem;
+      color: #4b5563;
+      font-size: 0.95rem;
+    }
+
+    .field {
+      margin-bottom: 1.1rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+      font-weight: 600;
+    }
+
+    input[type="text"],
+    input[type="email"],
+    textarea,
+    select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.45rem 0.65rem;
+      border-radius: 8px;
+      border: 1px solid #d1d5db;
+      font-size: 0.95rem;
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 80px;
+    }
+
+    .inline-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.25rem;
+      margin-top: 0.25rem;
+    }
+
+    .inline-options label {
+      display: inline-flex;
+      align-items: center;
+      font-weight: 500;
+      margin-bottom: 0;
+      cursor: pointer;
+    }
+
+    .inline-options input[type="radio"] {
+      margin-right: 0.4rem;
+    }
+
+    .section-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 0.15rem;
+    }
+
+    .section-help {
+      font-size: 0.84rem;
+      color: #6b7280;
+      margin-bottom: 0.5rem;
+    }
+
+    .event-list {
+      border-top: 1px solid #e5e7eb;
+      padding-top: 0.75rem;
+      margin-top: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .event-item {
+      display: flex;
+      align-items: flex-start;
+      font-size: 0.93rem;
+      gap: 0.45rem;
+    }
+
+    .event-item input[type="checkbox"] {
+      margin-top: 0.15rem;
+    }
+
+    .form-text {
+      font-size: 0.82rem;
+      color: #6b7280;
+      margin-top: 0.25rem;
+    }
+
+    button[type="submit"] {
+      padding: 0.6rem 1.6rem;
+      border-radius: 999px;
+      border: none;
+      cursor: pointer;
+      background: #111827;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    button[type="submit"]:hover {
+      background: #0f172a;
+    }
+
+    .page-shell {
+      width: min(640px, 100%);
+      margin: 0 auto;
+    }
+
+    .page-header {
+      width: 100%;
+      aspect-ratio: 16 / 3;
+      overflow: hidden;
+      border-radius: 16px;
+      margin-bottom: 1rem;
+    }
+
+    .page-header img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="topbar-right">
+    <label class="stack" style="min-width: 150px;">
+      <span data-i18n="common.language">Language</span>
+      <select id="languageSwitcher">
+        <option value="en">English</option>
+        <option value="it">Italiano</option>
+        <option value="fr">Français</option>
+        <option value="es">Español</option>
+        <option value="de">Deutsch</option>
+        <option value="ja">日本語</option>
+        <option value="ru">Русский</option>
+        <option value="sw">Kiswahili</option>
+        <option value="zh">中文</option>
+        <option value="ar">العربية</option>
+        <option value="he">עברית</option>
+      </select>
+    </label>
+  </div>
+
+  <div class="page-shell">
+   <header class="page-header">
+    <img src="https://www.myspecialinvitation.com/assets/images/Banners/TopBanner.png" alt="MSI banner">
+   </header>
+    <!-- Dynamic title from RTDB -->
+    <h1 id="rsvpTitle" data-i18n="rsvp.title.loading_private">Loading invitation…</h1>
+
+    <div id="rsvpContainer">
+      <p id="rsvpSubtitle" data-i18n="rsvp.subtitle.private">Please confirm your attendance below.</p>
+
+      <p style="margin-top:0.25rem; margin-bottom:1rem;">
+        <a id="backToInvitationLink" href="#" style="font-size:0.95rem;" data-i18n="rsvp.back_to_invitation">← Back to Invitation</a>
+      </p>
+
+      <form id="rsvpForm">
+        <div class="field">
+          <label for="guestName" data-i18n="rsvp.guest_name.label">Your name</label>
+          <input
+            type="text"
+            id="guestName"
+            name="guestName"
+            required
+            placeholder="Enter your full name"
+            data-i18n-placeholder="rsvp.guest_name.placeholder"
+          />
+        </div>
+
+        <div class="field">
+          <label for="email" data-i18n="rsvp.email.label">Email</label>
+          <input
+            type="email"
+            id="email"
+            name="email"
+            required
+            placeholder="Enter your email address"
+            data-i18n-placeholder="rsvp.email.placeholder"
+          />
+        </div>
+
+        <div class="field">
+          <label for="rsvpNotifyChoice" data-i18n="rsvp.notify.question.private">
+            Would you like to receive notifications about the event?
+          </label>
+          <select id="rsvpNotifyChoice" name="rsvpNotifyChoice" required>
+            <option value="" selected disabled data-i18n="rsvp.notify.choose">Choose…</option>
+            <option value="yes" data-i18n="rsvp.notify.yes">Yes, keep me updated</option>
+            <option value="no" data-i18n="rsvp.notify.no">No, I don't need updates</option>
+          </select>
+          <div class="form-text" data-i18n="rsvp.notify.help.private">
+            We'll only contact you about important changes to this event (time, location, cancellations, etc.).
+          </div>
+        </div>
+
+        <div class="field">
+          <label data-i18n="rsvp.attending.question">Will you attend?</label>
+          <div class="inline-options">
+            <label>
+              <input type="radio" name="attending" value="yes" required />
+              <span data-i18n="rsvp.common.yes">Yes</span>
+            </label>
+            <label>
+              <input type="radio" name="attending" value="no" />
+              <span data-i18n="rsvp.common.no">No</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="field" id="extraInvitesField">
+          <label for="extraInvites" data-i18n="rsvp.extra_invites.label">Request Extra invitation from host</label>
+          <select id="extraInvites" name="extraInvites">
+            <option value="0" selected>0</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select>
+          <div class="form-text" data-i18n="rsvp.extra_invites.help">
+            If you will come with additional guests, select how many extra invitations you need.
+          </div>
+        </div>
+
+        <!-- Event attendance choices are injected by rsvp.js if the ticket has more than one event -->
+        <div class="field" id="eventAttendanceSection" style="display: none;"></div>
+
+        <div class="field">
+          <label for="guestCountry" data-i18n="rsvp.country.label">Country of residence</label>
+          <input
+              type="text"
+              id="guestCountry"
+              name="guestCountry"
+              required
+              maxlength="80"
+              placeholder="Enter your country"
+              data-i18n-placeholder="rsvp.country.placeholder"
+            />
+        </div>
+
+        <div class="field">
+          <label for="guestCity" data-i18n="rsvp.city.label">City</label>
+          <input
+            type="text"
+            id="guestCity"
+            name="guestCity"
+            required
+            maxlength="80"
+            placeholder="Enter your city"
+            data-i18n-placeholder="rsvp.city.placeholder"
+          />
+        </div>
+
+        <div class="field">
+          <label for="guestMsg" data-i18n="rsvp.message.label">Message (optional)</label>
+          <textarea
+            id="guestMsg"
+            name="guestMsg"
+            rows="3"
+            placeholder="Write a message for the host (optional)"
+            data-i18n-placeholder="rsvp.message.placeholder"
+          ></textarea>
+        </div>
+
+        <div class="field">
+          <label>
+            <input class="form-check-input" type="checkbox" id="tncCheckbox" required />
+            <span data-i18n="rsvp.terms.label">Agree to terms and conditions</span>
+          </label>
+          </p>
+               <a href="https://drive.google.com/file/d/1kZjX0WsM6CNJLABtUf8du68u6LdxibwH/view?usp=sharing"
+         target="_blank" rel="noopener noreferrer">
+        Terms and Conditions
+      </a>
+      <p>
+      <a href="https://drive.google.com/file/d/1KtYuLmQV1Y4Wf1o58zBCO81jRow_8gj4/view?usp=sharing"
+         target="_blank" rel="noopener noreferrer">
+        Privacy Policy
+      </a>.
+      </p>
+        </div>
+
+        <button type="submit" data-i18n="rsvp.submit">Submit RSVP</button>
+      </form>
+    </div>
+
+    
+  </div>
+
+  <script src="/js/i18next.min.js"></script>
+  <script src="/js/i18nextHttpBackend.min.js"></script>
+  <script src="/js/i18nextBrowserLanguageDetector.min.js"></script>
+  <script src="/js/i18n-init-umd.js"></script>
+
+  <!-- Generic RSVP logic shared by private & corporate -->
+  <script type="module" src="./rsvp.js"></script>
+
+  <script>
+    // Back to the matching public invitation page.
+    (function () {
+      const a = document.getElementById("backToInvitationLink");
+      if (!a) return;
+
+      const p = new URLSearchParams(location.search);
+      const ticket = (p.get("ticket") || "").trim();
+      const token = (p.get("token") || "").trim();
+
+      if (!ticket) {
+        a.style.display = "none";
+        return;
+      }
+
+      const u = new URL("/invite/prvt-invite.html", location.origin);
+      u.searchParams.set("ticket", ticket);
+      if (token) u.searchParams.set("token", token);
+
+      a.href = u.toString();
+    })();
+  </script>
+
+  <div align="right">
+  <a href="https://www.cloudpeoplesoft.com/home"><img src="https://www.myspecialinvitation.com/img/CPSbrandingVrs1.png" width=250" height="200" alt="Logo"></a>
+  </div>
+</body>
+</html>

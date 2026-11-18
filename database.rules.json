@@ -1,0 +1,94 @@
+{
+  "rules": {
+    // Default: deny everything unless explicitly allowed below
+    ".read": false,
+    ".write": false,
+
+    "UsersAuthList": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+
+    "accessScopes": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+
+    "agentAccounts": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+
+     
+    "saveMyDateResponses": {
+      "$orderId": {
+        ".indexOn": ["createdAt"]
+      }
+    },
+
+
+    "promoCodes": {
+      "$code": {
+        // Only the owning agent can read the promo metadata.
+        // Hosts must NOT read this path directly from client code.
+        ".read": "auth != null && data.child('agentUid').val() === auth.uid",
+        ".write": false
+      }
+    },
+
+    "agentSalesByUid": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false,
+        ".indexOn": ["purchasedAt", "paymentStatus", "ticketId"]
+      }
+    },
+
+    "saveMyDateOrders": {
+      ".indexOn": ["ownerUid"]
+    },
+
+   
+    "agentPayouts": {
+      "$payoutId": {
+        // Read only if this payout belongs to the signed-in agent
+        ".read": "auth != null && data.child('agentUid').val() === auth.uid",
+        ".write": false
+      }
+    },
+
+    "tickets": {
+      ".indexOn": ["ownerUid"],
+
+      ".read": "auth != null && query.orderByChild == 'ownerUid' && query.equalTo == auth.uid",
+
+      "$ticketId": {
+        // Public can read ticket ONLY if access.isPublic === true
+        // OR if they are the owner (auth.uid === ownerUid)
+        ".read": "auth != null && root.child('tickets/' + $ticketId + '/ownerUid').val() === auth.uid",
+
+        // Only owner can write/modify tickets
+        ".write": "auth != null && root.child('tickets/' + $ticketId + '/ownerUid').val() === auth.uid"
+      }
+    },
+
+ "rsvpResponses": {
+  "$ticketId": {
+    // ADD — Only the ticket owner may read RSVP responses.
+    ".read": "auth != null && root.child('tickets/' + $ticketId + '/ownerUid').val() === auth.uid",
+
+    // All RSVP mutations continue through the protected backend.
+    ".write": false,
+
+    ".indexOn": ["email"]
+  }
+}
+    
+  }
+}

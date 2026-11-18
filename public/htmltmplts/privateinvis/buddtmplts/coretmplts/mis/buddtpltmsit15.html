@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+
+<style>
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.invite-shell {
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  height: auto;
+
+  overflow-x: hidden;
+  overflow-y: visible;
+}
+
+
+/* =========================================================
+   BACKGROUND
+   ========================================================= */
+
+.bg-layer-1,
+.bg-layer-2 {
+  position: absolute;
+  inset: 0;
+
+  background-size: 100% 100%;
+  background-position: center center;
+  background-repeat: no-repeat;
+}
+
+.bg-layer-1 {
+  background-image:
+    url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/budsm/buda-15.png');
+
+  z-index: 0;
+}
+
+.bg-layer-2 {
+  background-image: url('');
+
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+
+/* =========================================================
+   MAIN CONTENT AREA
+   ========================================================= */
+
+.content {
+  position: relative;
+  z-index: 2;
+
+  width: 100%;
+  min-height: 100vh;
+  height: auto;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+
+  padding: 24px;
+
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+
+/* =========================================================
+   MANUAL POSITION CONTROLS
+
+   X:
+   negative = LEFT
+   positive = RIGHT
+
+   Y:
+   negative = UP
+   positive = DOWN
+   ========================================================= */
+
+:root {
+
+  /* BANNER */
+  --banner-move-x: min(1.4vw, 20px);
+  --banner-move-y: max(65vh, 450px);
+
+
+  /* HERO */
+
+  /*
+    USE THIS to move hero image vertically/horizontally
+     Basic hero position on page.
+     Smaller % = higher
+     Larger %  = lower
+  */
+  --hero-top: 5%;
+
+  /*
+     Fine adjustment after basic positioning
+  */
+  --hero-move-x: min(-2vw, -3px);
+  --hero-move-y: min(20.5vh, 315px);
+}
+
+
+/* =========================================================
+   TOP BANNER
+   ========================================================= */
+
+.top-banner {
+  width: 50%;
+  max-width: 500px;  /* texts (on 1 line, no matter the lenth) will align better on this window  */
+
+  min-height: clamp(70px, 7vw, 100px);
+  height: auto;
+  max-height: none;
+
+  padding:
+    clamp(10px, 1.25vw, 18px)
+    clamp(14px, 1.95vw, 28px);
+
+  box-sizing: border-box;
+
+  border-radius: 24px;
+
+  background: rgba(255,255,255,0.20);
+
+  box-shadow:
+    0 10px 24px rgba(0,0,0,0.08);
+
+  opacity: 1;
+
+  margin-top: 26px;
+  margin-bottom: 24px;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  overflow: visible;
+
+  text-align: center;
+  color: aliceblue;
+
+
+  /* Banner has its OWN controls */
+  transform:
+    translateX(var(--banner-move-x))
+    translateY(var(--banner-move-y));
+}
+
+
+/* =========================================================
+   BANNER / HERO TEXT
+   ========================================================= */
+
+.top-banner h1,
+.top-banner h2,
+.top-banner h3,
+.top-banner h4,
+.top-banner h5,
+.top-banner h6,
+.top-banner p,
+.hero-wrap h1,
+.hero-wrap h2,
+.hero-wrap h3,
+.hero-wrap h4,
+.hero-wrap h5,
+.hero-wrap h6,
+.hero-wrap p {
+
+  display: block;
+
+  margin: 0 auto;
+  padding: 0;
+
+  width: 100%;
+  max-width: 100%;
+
+  text-align: center;
+
+  -webkit-text-fill-color: rgb(17, 17, 16);
+
+  white-space: normal;
+
+  overflow-wrap: break-word;
+  word-break: normal;
+
+  line-height: 1.15;
+}
+
+
+/* =========================================================
+   HERO
+
+   IMPORTANT:
+   position:absolute separates hero from banner.
+
+   Banner height/text wrapping can therefore no longer
+   push the hero downward.
+   ========================================================= */
+
+.hero-wrap {
+
+  position: absolute;
+
+  /*
+     Horizontal starting point.
+     50% = page center.
+  */
+  left: 50%;
+
+  /*
+     Independent vertical starting point.
+  */
+  top: var(--hero-top);
+
+  width: 40%;
+  max-width: 650px;
+
+  text-align: center;
+
+
+  /*
+     -50% centers the hero on left:50%.
+
+     The two following translations are your own
+     independent hero controls.
+  */
+  transform:
+    translateX(-50%)
+    translateX(var(--hero-move-x))
+    translateY(var(--hero-move-y));
+}
+
+
+/* =========================================================
+   HERO IMAGE
+   ========================================================= */
+
+.hero-wrap img {
+  max-width: 100%;
+  max-height: min(65svh, 450px);
+
+  width: auto;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+border-radius: 20px;
+
+  object-fit: contain;
+  box-sizing: border-box;
+}
+
+
+
+
+.layout-banner-soft .top-banner {
+  backdrop-filter: blur(2px);
+}
+
+
+/* =========================================================
+   MOBILE
+   ========================================================= */
+
+@media (max-width: 768px) {
+
+  html,
+  body {
+    height: auto;
+    min-height: 100%;
+
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+
+  .invite-shell {
+    min-height: 100svh;
+    height: auto;
+
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+
+
+  .content {
+    min-height: 100svh;
+    height: auto;
+
+    padding: 18px;
+
+    overflow: visible;
+  }
+
+
+  /*
+     Use stable viewport height on phones.
+
+     This reduces changes caused by browser address/navigation
+     bars appearing and disappearing.
+  */
+  :root {
+    --hero-move-y: min(20.5svh, 185px);
+  }
+
+
+  /*
+     IMPORTANT:
+     We no longer change hero-wrap to 92%.
+
+     It keeps the same 40% proportion used on desktop.
+  */
+  .hero-wrap {
+    width: 80%;
+    max-width: 650px;
+  }
+
+
+  .hero-wrap img {
+    width: 100%;
+    max-width: 100%;
+
+    max-height: 65svh;
+    height: auto;
+
+    display: block;
+    margin: 0 auto;
+
+    border-radius: 20px;
+
+    box-shadow:
+      0 12px 32px rgba(0,0,0,0.18);
+
+    border:
+      4px solid rgba(255,255,255,0.78);
+
+    object-fit: contain;
+  }
+}
+
+</style>
+
+
+<link
+  rel="stylesheet"
+  href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap"
+/>
+
+
+<style data-template-recipe-style>
+
+body {
+  font-family: 'Great Vibes', cursive;
+
+  /* Responsive template typography */
+  font-size: clamp(16px, 1.55vw, 22px);
+}
+
+</style>
+
+</head>
+
+
+<body class="layout-banner-soft">
+
+<div class="invite-shell">
+
+  <div class="bg-layer-1"></div>
+  <div class="bg-layer-2"></div>
+
+
+  <div class="content">
+
+
+    <!-- =========================
+         TOP BANNER
+         ========================= -->
+
+    <div class="top-banner panel-main">
+      <h1>{{tplJflhtfaitText}}</h1>
+        </div>
+
+<!--
+
+    <div class="top-banner panel-main">
+      <h1>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy</h1>  
+    </div>
+-->
+
+    <!-- =========================
+         HERO
+         ========================= -->
+
+    <div class="hero-wrap hero-main">
+
+    <img
+        src="https://www.myspecialinvitation.com/img/prvt/budd/mnk-2.png"
+        alt="Invitation image"
+      />
+
+    </div>
+
+  </div>
+
+</div>
+
+</body>
+
+</html>

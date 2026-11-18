@@ -1,0 +1,313 @@
+[
+  {
+    "template": "musltpltusrt1.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt1.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt2.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt2.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt3.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt3.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "h2txt2",
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt4.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt4.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt5.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt5.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt6.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt6.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "h2txt2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [
+      "bkgImg-2"
+    ],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt7.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt7.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1",
+      "heroImg1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg2"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt8.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt8.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1",
+      "h2txt2"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt9.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt9.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt10.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt10.html",
+    "replaced": [
+      "bkgImg-1",
+      "h2txt1",
+      "h2txt2"
+    ],
+    "skippedNo": [
+      "bkgImg-2",
+      "h2txt3",
+      "h2txt4",
+      "heroImg2"
+    ],
+    "yesButMissingInHtml": [
+      "heroImg1"
+    ],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": ""
+  },
+  {
+    "template": "musltpltusrt11.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt11.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt11.html"
+  },
+  {
+    "template": "musltpltusrt12.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt12.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt12.html"
+  },
+  {
+    "template": "musltpltusrt13.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt13.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt13.html"
+  },
+  {
+    "template": "musltpltusrt14.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt14.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt14.html"
+  },
+  {
+    "template": "musltpltusrt15.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt15.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt15.html"
+  },
+  {
+    "template": "musltpltusrt16.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt16.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt16.html"
+  },
+  {
+    "template": "musltpltusrt17.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt17.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt17.html"
+  },
+  {
+    "template": "musltpltusrt18.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt18.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt18.html"
+  },
+  {
+    "template": "musltpltusrt19.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt19.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt19.html"
+  },
+  {
+    "template": "musltpltusrt20.html",
+    "output": "C:\\Users\\Greg\\Projects\\MySpecialInvitation\\public\\htmltmplts\\privateinvis\\musltmplts\\coretmplts\\usr-built\\musltpltusrt20.html",
+    "replaced": [],
+    "skippedNo": [],
+    "yesButMissingInHtml": [],
+    "yesButMissingValue": [],
+    "noButFoundInHtml": [],
+    "skippedReason": "No standards row found for musltpltusrt20.html"
+  }
+]

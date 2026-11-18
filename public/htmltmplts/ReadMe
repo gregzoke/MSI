@@ -1,0 +1,29 @@
+
+
+This folder (htmltmplts) contains the main invitation html templates, per category.
+*VERY IMPORTANT: All contained files are replicated in the same folder path structure in Firebase Storage.
+New additions to this folder must be replicated in the storage, else it will not be displayed.
+When you apply changes to the files (or folder), deploy as follows:
+firebase deploy --only functions.
+
+Any changes applied to any of the folders, must be updated to the copy in Firebase Storage.
+
+So the usr image pipeline itself was fine; the blocker was that the image placeholder was commented out in the usr HTML templates. Good catch.
+
+The key rule to document is:
+
+for usr templates, the base HTML must contain the user-image placeholder, e.g.
+
+<img src="{{cell4a}}" alt="Invitation image" />
+if that line is removed or commented out, the uploaded image cannot appear anywhere downstream, even if upload, RTDB, and merge all work
+
+That is exactly why it was missing on both:
+
+host homepage preview
+HostAdmin preview
+
+because both depend on the already-merged published HTML.
+
+A good note for your documentation would be:
+
+usr invitation templates must preserve the {{cell4a}} image placeholder in the source HTML. Removing or commenting it out prevents the uploaded user image from appearing in the merged invitation and therefore also in host and HostAdmin previews.

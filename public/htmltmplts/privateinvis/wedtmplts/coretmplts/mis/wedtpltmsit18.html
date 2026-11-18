@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+
+    body {
+      overflow: hidden;
+    }
+
+    .invite-shell {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .bg-layer-1,
+    .bg-layer-2 {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+
+    .bg-layer-1 {
+      background-image: url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/wed/silver-3.png');
+      z-index: 0;
+
+      
+      /* Show the full frame without cutting top/bottom */
+      /* background-size: contain; */
+      background-size: 100% 100%;  /*this came better on cell phone*/
+      background-position: center center;
+      background-repeat: no-repeat;
+    }
+
+
+  
+
+    .bg-layer-2 {
+      background-image: url('');
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0;
+    }
+
+    .content {
+      position: relative;
+      z-index: 0;
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+
+ 
+ .hero-wrap {
+      width: 78%;
+      max-width: 100%;
+      text-align: center;
+    }
+
+    .hero-wrap img {
+    display: block;
+
+    width: min(100%, 803px);
+    max-width: 100%;
+    max-height: 510px;
+    height: auto;
+
+    margin: 0 auto;
+    object-fit: contain;
+  }
+    .layout-center .content {
+      justify-content: center;
+      align-items: center;
+    }
+
+    .layout-top .content {
+      justify-content: center;
+      align-items: flex-start;
+      padding-top: 40px;
+    }
+
+    .layout-bottom .content {
+      justify-content: center;
+      align-items: flex-end;
+      padding-bottom: 40px;
+    }
+
+    .theme-soft .hero-wrap img {
+      border: 0 solid transparent;
+    }
+  </style>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+  font-family: 'Great Vibes', cursive;
+  font-size: 22px;
+}
+</style>
+</head>
+<body class="layout-center">
+  <div class="invite-shell">
+    <div class="bg-layer-1"></div>
+    <div class="bg-layer-2"></div>
+    
+    <div class="content">
+      <div class="hero-wrap hero-main">
+   
+      <img src="https://www.myspecialinvitation.com/img/prvt/wed/car-3.png" alt="Invitation image" />
+     
+      </div>
+    </div>
+  </div>
+</body>
+</html>

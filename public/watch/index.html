@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meet MySpecialInvitation</title>
+<meta name="description" content="Watch the MySpecialInvitation introduction in your language and explore our three service books.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Meet MySpecialInvitation">
+<meta property="og:description" content="Watch the introduction and explore MSI Invitations, MSI QR Scanner and Save My Date.">
+<meta property="og:url" content="https://www.myspecialinvitation.com/watch/">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eef2f8;color:#142444;font:1rem/1.6 system-ui,sans-serif}
+main{max-width:42rem;margin:clamp(1rem,8vh,5rem) auto;padding:clamp(1.25rem,5vw,3rem);background:white;border-radius:1.25rem;box-shadow:0 12px 48px #14244412}
+.brand{font-weight:750;color:#2847ae}
+h1{font-size:clamp(1.65rem,5vw,2.4rem);line-height:1.2;margin:.5em 0}
+label{display:block;font-weight:650;margin-top:1.25rem}
+select{font:inherit;border:1px solid #7484a5;background:white;color:inherit;border-radius:.45rem;padding:.45rem .7rem;width:100%;max-width:20rem}
+video{display:block;width:100%;max-height:65vh;margin-top:1.25rem;background:#142444;border-radius:.5rem}
+nav a{display:block;color:#203ca0;background:#eef2ff;border-radius:.5rem;margin:.65rem 0;padding:.65rem 1rem;font-weight:650}
+:focus-visible{outline:3px solid #2847ae;outline-offset:3px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div class="brand">MySpecialInvitation</div>
+<h1 id="title">Meet MySpecialInvitation</h1>
+<label id="language-label" for="language">Video language</label>
+<select id="language">
+<option value="en">English</option><option value="ar">العربية</option><option value="de">Deutsch</option>
+<option value="es">Español</option><option value="fr">Français</option><option value="he">עברית</option>
+<option value="it">Italiano</option><option value="ja">日本語</option><option value="ru">Русский</option>
+<option value="sw">Kiswahili</option><option value="zh">中文</option>
+</select>
+<video id="intro" controls playsinline preload="metadata" aria-labelledby="title"></video>
+<p id="hint">The three Service Book links will appear when the introduction ends.</p>
+<p id="status" role="status"></p>
+<nav id="books" hidden aria-labelledby="books-title">
+<h2 id="books-title">Explore the Service Books</h2>
+<a data-book="msi">MSI Invitations</a>
+<a data-book="qr">MSI QR Scanner</a>
+<a data-book="smd">Save My Date</a>
+</nav>
+<h5>Music by Brian Spirit</h5>
+<noscript>This page needs JavaScript to select the video and reveal the Service Books.</noscript>
+</main>
+<script>
+const copy = {
+ en: ["Meet MySpecialInvitation","Video language","The three Service Book links will appear when the introduction ends.","Explore the Service Books","MSI Invitations","Video unavailable. Reload the page or try another language."],
+ ar: ["تعرّف على MySpecialInvitation","لغة الفيديو","ستظهر روابط أدلة الخدمات الثلاثة عند انتهاء المقدمة.","استكشف أدلة الخدمات","دعوات MSI","الفيديو غير متاح. أعد تحميل الصفحة أو جرّب لغة أخرى."],
+ de: ["MySpecialInvitation kennenlernen","Videosprache","Die drei Links zu den Servicebüchern erscheinen nach dem Ende der Einführung.","Servicebücher entdecken","MSI Einladungen","Video nicht verfügbar. Laden Sie die Seite neu oder wählen Sie eine andere Sprache."],
+ es: ["Conoce MySpecialInvitation","Idioma del video","Los tres enlaces a las guías de servicios aparecerán al terminar la introducción.","Explora las guías de servicios","Invitaciones MSI","Video no disponible. Recarga la página o prueba otro idioma."],
+ fr: ["Découvrez MySpecialInvitation","Langue de la vidéo","Les trois liens vers les guides de services apparaîtront à la fin de l’introduction.","Découvrez les guides de services","Invitations MSI","Vidéo indisponible. Rechargez la page ou essayez une autre langue."],
+ he: ["הכירו את MySpecialInvitation","שפת הסרטון","שלושת הקישורים למדריכי השירות יופיעו בסיום ההקדמה.","עיינו במדריכי השירות","הזמנות MSI","הסרטון אינו זמין. רעננו את הדף או נסו שפה אחרת."],
+ it: ["Scopri MySpecialInvitation","Lingua del video","I tre link alle guide dei servizi appariranno al termine dell’introduzione.","Esplora le guide dei servizi","Inviti MSI","Video non disponibile. Ricarica la pagina o prova un’altra lingua."],
+ ja: ["MySpecialInvitationのご紹介","動画の言語","紹介動画が終了すると、3つのサービスガイドへのリンクが表示されます。","サービスガイドを見る","MSI招待状","動画を再生できません。ページを再読み込みするか、別の言語をお試しください。"],
+ ru: ["Знакомство с MySpecialInvitation","Язык видео","Три ссылки на руководства появятся после окончания видео.","Откройте руководства по сервисам","Приглашения MSI","Видео недоступно. Обновите страницу или выберите другой язык."],
+ sw: ["Fahamu MySpecialInvitation","Lugha ya video","Viungo vitatu vya miongozo ya huduma vitaonekana utangulizi utakapomalizika.","Chunguza miongozo ya huduma","Mialiko ya MSI","Video haipatikani. Pakia ukurasa upya au jaribu lugha nyingine."],
+ zh: ["认识 MySpecialInvitation","视频语言","介绍播放结束后，将显示三个服务指南链接。","查看服务指南","MSI 邀请函","视频不可用。请重新加载页面或尝试其他语言。"]
+};
+const byId = id => document.getElementById(id);
+const player = byId("intro");
+const selector = byId("language");
+const books = byId("books");
+const links = [...books.querySelectorAll("[data-book]")];
+const status = byId("status");
+const hint = byId("hint");
+let activeLanguage = "en";
+
+function selectLanguage(language) {
+  activeLanguage = language;
+  const [title, label, instruction, booksTitle, invitations] = copy[language];
+  player.pause();
+  books.hidden = true;
+  hint.hidden = false;
+  status.textContent = "";
+  selector.value = language;
+  document.documentElement.lang = language;
+  document.documentElement.dir = ["ar", "he"].includes(language) ? "rtl" : "ltr";
+  document.title = title;
+  byId("title").textContent = title;
+  byId("language-label").textContent = label;
+  byId("books-title").textContent = booksTitle;
+  hint.textContent = instruction;
+  links[0].textContent = invitations;
+  for (const link of links) {
+    link.removeAttribute("href");
+  }
+  player.src = "./media/ElevenLabs_MSI-Intro-v2_mp4_" + language + "_dubbed.mp4";
+  player.load();
+}
+
+player.addEventListener("ended", () => {
+  if (!player.ended) return;
+  for (const link of links) {
+    link.href = "/svcbook/" + link.dataset.book + "/?lng=" + activeLanguage;
+  }
+  books.hidden = false;
+  hint.hidden = true;
+  status.textContent = copy[activeLanguage][3];
+});
+
+player.addEventListener("error", () => {
+  status.textContent = copy[activeLanguage][5];
+});
+
+selector.addEventListener("change", () => {
+  selectLanguage(selector.value);
+  const url = new URL(location.href);
+  url.searchParams.set("lng", activeLanguage);
+  history.replaceState(null, "", url);
+});
+
+const query = new URLSearchParams(location.search);
+let savedLanguage;
+try { savedLanguage = localStorage.getItem("i18nextLng"); } catch {}
+const initialLanguage = [query.get("lng"), query.get("lang"), savedLanguage, ...(navigator.languages || [navigator.language])]
+  .map(value => String(value || "").toLowerCase().split(/[-_]/)[0])
+  .find(code => Object.hasOwn(copy, code)) || "en";
+selectLanguage(initialLanguage);
+</script>
+</body>
+</html>

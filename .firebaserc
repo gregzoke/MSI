@@ -1,0 +1,29 @@
+{
+  "projects": {
+    "prod": "myspecialinvitation-1c8dd",
+    "dev": "myspecialinvitation-dev"
+  },
+  "targets": {
+    "myspecialinvitation-1c8dd": {
+      "hosting": {
+        "app": [
+          "myspecialinvitation-1c8dd"
+        ],
+        "savemysidate": [
+          "savemysidate-721a9"
+        ]
+      }
+    },
+    "myspecialinvitation-dev": {
+      "hosting": {
+        "app": [
+          "myspecialinvitation-dev"
+        ],
+        "savemysidate-dev": [
+          "savemysidate-dev"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}

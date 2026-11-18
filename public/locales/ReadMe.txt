@@ -1,0 +1,1 @@
+The 2 folders PrvtInv and CorpInv are for login page translations. Mistakenly excluded from main translation file.

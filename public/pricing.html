@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <title data-i18n="pricing.page_title">Price List | MySpecialInvitation</title>
+
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Arial, Helvetica, sans-serif;
+      background: #f5f7fb;
+      color: #1f2937;
+    }
+
+    .pricing-shell {
+      width: min(1000px, calc(100% - 32px));
+      margin: 32px auto 60px;
+    }
+
+    .pricing-header {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 18px;
+      padding: 28px;
+      margin-bottom: 24px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    }
+
+    .pricing-header h1 {
+      margin: 0 0 8px;
+      font-size: clamp(1.8rem, 4vw, 2.5rem);
+      color: #173b7a;
+    }
+
+    .pricing-header p {
+      margin: 6px 0;
+      color: #5b6472;
+      line-height: 1.55;
+    }
+
+    .pricing-language {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      color: #5b6472;
+      font-weight: 600;
+    }
+
+    .pricing-language select {
+      min-width: 170px;
+      border: 1px solid #d7ddea;
+      border-radius: 9px;
+      padding: 8px 10px;
+      background: #ffffff;
+      color: #1f2937;
+    }
+
+    .pricing-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 18px;
+    }
+
+    .pricing-btn {
+      display: inline-block;
+      text-decoration: none;
+      border: 1px solid #2d63c8;
+      color: #2d63c8;
+      background: #ffffff;
+      padding: 9px 15px;
+      border-radius: 9px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pricing-btn:hover { background: #eef4ff; }
+
+    .pricing-status {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 14px;
+      padding: 18px;
+      margin-bottom: 20px;
+      text-align: center;
+      color: #5b6472;
+    }
+
+    .pricing-status.error {
+      color: #a61b1b;
+      background: #fff7f7;
+      border-color: #efcaca;
+    }
+
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 22px;
+    }
+
+    .pricing-card {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+    }
+
+    .pricing-card-header {
+      padding: 19px 22px;
+      background: #f8faff;
+      border-bottom: 1px solid #e5e7eb;
+    }
+
+    .pricing-card-header h2 {
+      margin: 0 0 5px;
+      color: #173b7a;
+      font-size: 1.35rem;
+    }
+
+    .pricing-card-header p {
+      margin: 0;
+      color: #687386;
+      font-size: 0.94rem;
+    }
+
+    .pricing-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    .pricing-table th,
+    .pricing-table td {
+      padding: 15px 22px;
+      text-align: left;
+      border-bottom: 1px solid #edf0f4;
+      vertical-align: top;
+    }
+
+    html[dir="rtl"] .pricing-table th,
+    html[dir="rtl"] .pricing-table td {
+      text-align: right;
+    }
+
+    .pricing-table tr:last-child th,
+    .pricing-table tr:last-child td { border-bottom: 0; }
+
+    .pricing-table th {
+      width: 58%;
+      font-weight: 600;
+    }
+
+    .pricing-table td.price {
+      text-align: right;
+      white-space: nowrap;
+      font-size: 1.08rem;
+      font-weight: 700;
+      color: #173b7a;
+    }
+
+    html[dir="rtl"] .pricing-table td.price { text-align: left; }
+
+    .item-detail {
+      display: block;
+      margin-top: 4px;
+      color: #788294;
+      font-size: 0.84rem;
+      font-weight: 400;
+      line-height: 1.4;
+    }
+
+    .pricing-note {
+      background: #fffdf5;
+      border: 1px solid #eee3b5;
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-top: 24px;
+      color: #665c32;
+      line-height: 1.55;
+    }
+
+    .pricing-footer {
+      margin-top: 22px;
+      text-align: center;
+      color: #7a8493;
+      font-size: 0.86rem;
+    }
+
+    [hidden] { display: none !important; }
+
+    @media (max-width: 650px) {
+      .pricing-shell {
+        width: min(100% - 20px, 1000px);
+        margin-top: 14px;
+      }
+
+      .pricing-header { padding: 20px; }
+
+      .pricing-table th,
+      .pricing-table td { padding: 13px 14px; }
+
+      .pricing-table th { width: 65%; }
+    }
+  </style>
+</head>
+
+<body>
+
+  <main class="pricing-shell">
+
+    <section class="pricing-header">
+      <h1 data-i18n="pricing.title">MSI Price List</h1>
+
+      <p data-i18n="pricing.intro">
+        Current prices for MySpecialInvitation, MSI QR Code and SaveMySiDate.
+      </p>
+
+      <p data-i18n="pricing.central_source">
+        Prices shown here are loaded directly from the MSI central pricing catalogue.
+      </p>
+
+      <label class="pricing-language">
+        <span data-i18n="common.language">Language</span>
+        <select id="languageSwitcher">
+          <option value="en">English</option>
+          <option value="it">Italiano</option>
+          <option value="fr">Français</option>
+          <option value="es">Español</option>
+          <option value="de">Deutsch</option>
+          <option value="ja">日本語</option>
+          <option value="ru">Русский</option>
+          <option value="sw">Kiswahili</option>
+          <option value="zh">中文</option>
+          <option value="ar">العربية</option>
+          <option value="he">עברית</option>
+        </select>
+      </label>
+
+      <div class="pricing-actions">
+        <button type="button" class="pricing-btn" id="pricingBackBtn" data-i18n="pricing.back">
+          Back
+        </button>
+
+        <a href="/people.html" class="pricing-btn" data-i18n="hostadmin.invitation_setup">
+          Invitation Setup
+        </a>
+      </div>
+    </section>
+
+    <div id="pricingLoading" class="pricing-status" data-i18n="pricing.loading">
+      Loading current prices...
+    </div>
+
+    <div id="pricingError" class="pricing-status error" hidden data-i18n="pricing.error">
+      Current pricing is temporarily unavailable. Please try again later.
+    </div>
+
+    <div id="pricingContent" class="pricing-grid" hidden>
+
+      <section class="pricing-card">
+        <div class="pricing-card-header">
+          <h2>MySpecialInvitation</h2>
+          <p data-i18n="pricing.msi.description">One-time digital invitation packages.</p>
+        </div>
+
+        <table class="pricing-table">
+          <tbody>
+            <tr>
+              <th>
+                <span id="msiPrivateLabel">Private Invitation</span>
+                <span class="item-detail" data-i18n="pricing.msi.private_detail">Standard private invitation</span>
+              </th>
+              <td class="price" id="msiPrivatePrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span id="msiWeddingLabel">Wedding Invitation</span>
+                <span class="item-detail" data-i18n="pricing.msi.wedding_detail">Wedding invitation package</span>
+              </th>
+              <td class="price" id="msiWeddingPrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span id="msiCorporateLabel">Corporate Invitation</span>
+                <span class="item-detail" data-i18n="pricing.msi.corporate_detail">Corporate invitation package</span>
+              </th>
+              <td class="price" id="msiCorporatePrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span id="msiPdfQrLabel">Personalized PDF/QR</span>
+                <span class="item-detail" data-i18n="pricing.msi.pdfqr_detail">Optional personalized ticket</span>
+              </th>
+              <td class="price" id="msiPdfQrPrice">—</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="pricing-card">
+        <div class="pricing-card-header">
+          <h2>MSI QR Code</h2>
+          <p data-i18n="pricing.qr.description">QR guest scanning packages and optional capacity add-ons.</p>
+          <p class="item-detail" data-i18n="pricing.qr.payment_notice">MSI QR Scanner requires a paid package. Scanning and operator management become available after payment is confirmed, within your package limits.</p>
+          <p class="item-detail" data-i18n="pricing.qr.seats_explained">Delegate seats (additional people authorized to scan tickets)</p>
+          <p class="item-detail" data-i18n="pricing.qr.scans_explained">Scan allowance (number of scans included)</p>
+        </div>
+
+        <table class="pricing-table">
+          <tbody>
+            <tr>
+              <th>
+                <span id="qrStarterLabel">MSI QR Starter</span>
+                <span class="item-detail" id="qrStarterDetail"></span>
+              </th>
+              <td class="price" id="qrStarterPrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span id="qrStandardLabel">MSI QR Standard</span>
+                <span class="item-detail" id="qrStandardDetail"></span>
+              </th>
+              <td class="price" id="qrStandardPrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span id="qrProLabel">MSI QR Pro</span>
+                <span class="item-detail" id="qrProDetail"></span>
+              </th>
+              <td class="price" id="qrProPrice">—</td>
+            </tr>
+
+            <tr>
+              <th>
+                <span data-i18n="pricing.qr.extra_delegate">Extra delegate scanner seat</span>
+                <span class="item-detail" data-i18n="pricing.qr.extra_delegate_detail">
+                  Adds one additional authorized scanner operator
+                </span>
+              </th>
+              <td class="price" id="qrExtraDelegatePrice">—</td>
+            </tr>
+
+            <tr>
+              <th data-i18n="pricing.qr.extra_250">Extra 250 scans</th>
+              <td class="price" id="qrExtra250Price">—</td>
+            </tr>
+
+            <tr>
+              <th data-i18n="pricing.qr.extra_1000">Extra 1,000 scans</th>
+              <td class="price" id="qrExtra1000Price">—</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="pricing-card">
+        <div class="pricing-card-header">
+          <h2>SaveMySiDate</h2>
+          <p data-i18n="pricing.smd.description">Simple Save My Date card creation.</p>
+        </div>
+
+        <table class="pricing-table">
+          <tbody>
+            <tr>
+              <th>
+                <span id="smdLabel">SaveMySiDate</span>
+                <span class="item-detail" data-i18n="pricing.smd.single_detail">Single Save My Date card</span>
+              </th>
+              <td class="price" id="smdPrice">—</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+    </div>
+
+    <div id="pricingNotes" class="pricing-note" hidden>
+      <span data-i18n="pricing.note.promotions">Promotional discounts may apply to eligible invitation services.</span>
+      <span data-i18n="pricing.note.pdfqr"> Personalized PDF/QR tickets are charged separately.</span>
+      <span data-i18n="pricing.note.final"> Final payable amounts are confirmed during the payment process.</span>
+    </div>
+
+    <div class="pricing-footer" data-i18n="pricing.footer">
+      Pricing is supplied automatically by the MSI central pricing catalogue.
+    </div>
+
+  </main>
+
+  <script src="/js/i18next.min.js"></script>
+  <script src="/js/i18nextHttpBackend.min.js"></script>
+  <script src="/js/i18nextBrowserLanguageDetector.min.js"></script>
+  <script src="/js/i18n-init-umd.js"></script>
+
+  <script>
+    let pricingCatalogData_ = null;
+
+    function getPublicPricingEndpoint_() {
+      const host = String(window.location.hostname || "").toLowerCase();
+
+      const isDev =
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        host.includes("myspecialinvitation-dev");
+
+      return isDev
+        ? "https://europe-west1-myspecialinvitation-dev.cloudfunctions.net/getPublicPricingCatalog"
+        : "https://europe-west1-myspecialinvitation-1c8dd.cloudfunctions.net/getPublicPricingCatalog";
+    }
+
+    function setPricingText_(id, value) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = String(value ?? "");
+    }
+
+    function pricingT_(key, fallback = "", vars = {}) {
+      try {
+        if (window.i18next?.isInitialized) {
+          return String(
+            window.i18next.t(key, {
+              defaultValue: String(fallback ?? ""),
+              ...vars
+            })
+          );
+        }
+      } catch {}
+
+      let text = String(fallback ?? "");
+      Object.entries(vars || {}).forEach(([name, value]) => {
+        text = text.replaceAll(`{{${name}}}`, String(value ?? ""));
+      });
+      return text;
+    }
+
+    function getPricingLanguage_() {
+      const raw = String(
+        window.i18next?.resolvedLanguage ||
+        window.i18next?.language ||
+        localStorage.getItem("msiSelectedLanguage") ||
+        localStorage.getItem("i18nextLng") ||
+        "en"
+      );
+
+      return raw.split("-")[0].toLowerCase();
+    }
+
+    function getPricingLocale_() {
+      const map = {
+        en: "en-IE",
+        it: "it-IT",
+        fr: "fr-FR",
+        es: "es-ES",
+        de: "de-DE",
+        ja: "ja-JP",
+        ru: "ru-RU",
+        sw: "sw-KE",
+        zh: "zh-CN",
+        ar: "ar",
+        he: "he-IL"
+      };
+
+      return map[getPricingLanguage_()] || "en-IE";
+    }
+
+    function setPricingDirection_() {
+      const lang = getPricingLanguage_();
+      document.documentElement.lang = lang;
+      document.documentElement.dir = ["ar", "he"].includes(lang) ? "rtl" : "ltr";
+    }
+
+    function applyPricingStaticI18n_() {
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const key = String(el.getAttribute("data-i18n") || "").trim();
+        if (!key) return;
+
+        if (!el.dataset.i18nFallback) {
+          el.dataset.i18nFallback = el.textContent || "";
+        }
+
+        el.textContent = pricingT_(key, el.dataset.i18nFallback);
+      });
+
+      setPricingDirection_();
+    }
+
+    function formatPrice_(value, currency = "EUR") {
+      const amount = Number(value);
+      if (!Number.isFinite(amount)) return "—";
+
+      const digits = Number.isInteger(amount) ? 0 : 2;
+
+      try {
+        return new Intl.NumberFormat(getPricingLocale_(), {
+          style: "currency",
+          currency: String(currency || "EUR").toUpperCase(),
+          minimumFractionDigits: digits,
+          maximumFractionDigits: 2
+        }).format(amount);
+      } catch {
+        return `${amount.toFixed(digits)} ${currency}`;
+      }
+    }
+
+    function formatNumber_(value) {
+      const n = Number(value || 0);
+      if (!Number.isFinite(n)) return "0";
+      return new Intl.NumberFormat(getPricingLocale_()).format(n);
+    }
+
+    function buildQrPlanDetail_(plan = {}) {
+      const parts = [];
+      const scans = Number(plan.scanAllowance || 0);
+      const delegates = Number(plan.includedDelegateSeats || 0);
+      const termDays = Number(plan.entitlementTermDays || 0);
+
+      if (scans > 0) {
+        parts.push(
+          pricingT_("pricing.qr.detail.scans", "{{count}} scans", {
+            count: formatNumber_(scans)
+          })
+        );
+      }
+
+      if (plan.hostSeatIncluded === true) {
+        parts.push(
+          pricingT_("pricing.qr.detail.host_included", "host scanner included")
+        );
+      }
+
+      if (delegates === 1) {
+        parts.push(
+          pricingT_("pricing.qr.detail.delegate_one", "1 delegate seat included")
+        );
+      } else if (delegates > 1) {
+        parts.push(
+          pricingT_("pricing.qr.detail.delegate_many", "{{count}} delegate seats included", {
+            count: formatNumber_(delegates)
+          })
+        );
+      } else {
+        parts.push(
+          pricingT_("pricing.qr.detail.delegate_none", "no delegate seats included")
+        );
+      }
+
+
+      if (termDays > 0) {
+        parts.push(
+          pricingT_("pricing.qr.detail.term_days", "Scanner package valid for {{count}} days after payment confirmation", {
+            count: formatNumber_(termDays)
+          })
+        );
+      }
+
+      return parts.join(" • ");
+    }
+
+    function requirePositive_(value, name) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error(`Invalid pricing field: ${name}`);
+      }
+      return n;
+    }
+
+    function renderPricingCatalog_(data) {
+      if (!data) return;
+
+      const currency = String(data.currency || "EUR").trim().toUpperCase();
+      const invitation = data?.products?.msi_invitation || {};
+      const scanner = data?.products?.msi_qrcode || {};
+      const plans = scanner?.plans || {};
+      const addons = scanner?.addons || {};
+      const smd = data?.products?.save_my_date?.single_card || {};
+
+      const privateAmount = requirePositive_(invitation?.private_standard?.amount, "msi_invitation.private_standard.amount");
+      const weddingAmount = requirePositive_(invitation?.wedding?.amount, "msi_invitation.wedding.amount");
+      const corporateAmount = requirePositive_(invitation?.corporate?.amount, "msi_invitation.corporate.amount");
+      const pdfQrAmount = requirePositive_(invitation?.pdf_qr?.amountPerUnit, "msi_invitation.pdf_qr.amountPerUnit");
+
+      const starter = plans?.msiqr_starter || {};
+      const standard = plans?.msiqr_standard || {};
+      const pro = plans?.msiqr_pro || {};
+
+      requirePositive_(starter.amount, "msi_qrcode.plans.msiqr_starter.amount");
+      requirePositive_(standard.amount, "msi_qrcode.plans.msiqr_standard.amount");
+      requirePositive_(pro.amount, "msi_qrcode.plans.msiqr_pro.amount");
+      requirePositive_(smd.amount, "save_my_date.single_card.amount");
+
+      setPricingText_("msiPrivateLabel", pricingT_("pricing.msi.private", "Private Invitation"));
+      setPricingText_("msiWeddingLabel", pricingT_("pricing.msi.wedding", "Wedding Invitation"));
+      setPricingText_("msiCorporateLabel", pricingT_("pricing.msi.corporate", "Corporate Invitation"));
+      setPricingText_("msiPdfQrLabel", pricingT_("pricing.msi.pdfqr", "Personalized PDF/QR"));
+
+      setPricingText_("msiPrivatePrice", formatPrice_(privateAmount, currency));
+      setPricingText_("msiWeddingPrice", formatPrice_(weddingAmount, currency));
+      setPricingText_("msiCorporatePrice", formatPrice_(corporateAmount, currency));
+      setPricingText_(
+        "msiPdfQrPrice",
+        pricingT_("pricing.each", "{{price}} each", {
+          price: formatPrice_(pdfQrAmount, currency)
+        })
+      );
+
+      setPricingText_("qrStarterLabel", starter.label || "MSI QR Starter");
+      setPricingText_("qrStandardLabel", standard.label || "MSI QR Standard");
+      setPricingText_("qrProLabel", pro.label || "MSI QR Pro");
+
+      setPricingText_("qrStarterPrice", formatPrice_(starter.amount, currency));
+      setPricingText_("qrStandardPrice", formatPrice_(standard.amount, currency));
+      setPricingText_("qrProPrice", formatPrice_(pro.amount, currency));
+
+      setPricingText_("qrStarterDetail", buildQrPlanDetail_(starter));
+      setPricingText_("qrStandardDetail", buildQrPlanDetail_(standard));
+      setPricingText_("qrProDetail", buildQrPlanDetail_(pro));
+
+      setPricingText_(
+        "qrExtraDelegatePrice",
+        formatPrice_(requirePositive_(addons.extraDelegateSeatAmount, "msi_qrcode.addons.extraDelegateSeatAmount"), currency)
+      );
+
+      setPricingText_(
+        "qrExtra250Price",
+        formatPrice_(requirePositive_(addons.extra250ScansAmount, "msi_qrcode.addons.extra250ScansAmount"), currency)
+      );
+
+      setPricingText_(
+        "qrExtra1000Price",
+        formatPrice_(requirePositive_(addons.extra1000ScansAmount, "msi_qrcode.addons.extra1000ScansAmount"), currency)
+      );
+
+
+      setPricingText_("smdLabel", smd.label || "SaveMySiDate");
+      setPricingText_("smdPrice", formatPrice_(smd.amount, currency));
+
+      applyPricingStaticI18n_();
+    }
+
+    function waitForPricingI18n_(timeoutMs = 3000) {
+      return new Promise((resolve) => {
+        const started = Date.now();
+
+        const tick = () => {
+          if (window.i18next?.isInitialized || Date.now() - started >= timeoutMs) {
+            resolve();
+            return;
+          }
+          setTimeout(tick, 50);
+        };
+
+        tick();
+      });
+    }
+
+    async function loadPricingPage_() {
+      const loading = document.getElementById("pricingLoading");
+      const errorBox = document.getElementById("pricingError");
+      const content = document.getElementById("pricingContent");
+      const notes = document.getElementById("pricingNotes");
+
+      try {
+        const response = await fetch(getPublicPricingEndpoint_(), {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          cache: "no-store"
+        });
+
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+        const data = await response.json();
+        if (data?.ok !== true) throw new Error("Pricing endpoint returned ok=false.");
+
+        await waitForPricingI18n_();
+
+        pricingCatalogData_ = data;
+        renderPricingCatalog_(data);
+
+        console.log("[MSI PRICE LIST]", {
+          version: String(data.version || ""),
+          source: String(data.source || ""),
+          currency: String(data.currency || "EUR").trim().toUpperCase(),
+          language: getPricingLanguage_()
+        });
+
+        loading.hidden = true;
+        errorBox.hidden = true;
+        content.hidden = false;
+        notes.hidden = false;
+      } catch (error) {
+        console.error("[MSI PRICE LIST] load failed:", error?.message || error);
+        loading.hidden = true;
+        content.hidden = true;
+        notes.hidden = true;
+        errorBox.hidden = false;
+        applyPricingStaticI18n_();
+      }
+    }
+
+    async function installPricingLanguageSwitcher_() {
+      await waitForPricingI18n_();
+
+      const switcher = document.getElementById("languageSwitcher");
+      if (!switcher || !window.i18next) {
+        applyPricingStaticI18n_();
+        return;
+      }
+
+      const syncSwitcher = () => {
+        const lang = getPricingLanguage_();
+        if ([...switcher.options].some((o) => o.value === lang)) {
+          switcher.value = lang;
+        }
+      };
+
+      syncSwitcher();
+      applyPricingStaticI18n_();
+
+      switcher.addEventListener("change", async () => {
+        const lang = String(switcher.value || "en").trim().toLowerCase();
+
+        try {
+          localStorage.setItem("msiSelectedLanguage", lang);
+          localStorage.setItem("i18nextLng", lang);
+        } catch {}
+
+        await window.i18next.changeLanguage(lang);
+      });
+
+      window.i18next.on("languageChanged", () => {
+        syncSwitcher();
+        applyPricingStaticI18n_();
+        if (pricingCatalogData_) renderPricingCatalog_(pricingCatalogData_);
+      });
+    }
+
+    document.getElementById("pricingBackBtn")?.addEventListener("click", () => {
+      if (window.history.length > 1) {
+        window.history.back();
+      } else {
+        window.location.href = "/people.html";
+      }
+    });
+
+    document.addEventListener("DOMContentLoaded", () => {
+      installPricingLanguageSwitcher_();
+      loadPricingPage_();
+    });
+  </script>
+
+  <div align="right">
+    <a href="https://www.cloudpeoplesoft.com/home">
+      <img src="https://www.myspecialinvitation.com/img/CPSbrandingVrs1.png" width="250" height="200"
+        alt="CloudPeopleSoft logo" data-i18n-alt="auth.common.cloudpeoplesoft_alt">
+    </a>
+  </div>
+
+</body>
+</html>

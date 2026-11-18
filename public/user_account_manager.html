@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>MySpecialInvitation</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  </head>
+  <body>
+
+    <form id="MainForm1" class="w-25 m-4">
+      <h2 class="mb-3">Change Password</h2>
+      <div class="form-floating mb-3">
+        <!--Upon getting the details from the user we need to disable the forms-->
+        <input type="email" class="form-control" id="emailInp" placeholder="name@example.com" disabled>
+        <label for="emailInp">Email address</label>
+      </div>
+      <div class="form-floating mb-3">
+        <input type="password" class="form-control" id="oldpasswordInp" placeholder="Password" disabled>
+        <label for="oldpasswordInp">Old Password</label>
+      </div>
+      <div class="form-floating mb-3">
+        <input type="password" class="form-control" id="newpasswordInp" placeholder="Password" disabled>
+        <label for="newpasswordInp">New Password</label>
+      </div>
+      <div class="form-floating mb-3">
+        <input type="password" class="form-control" id="confirmpasswordInp" placeholder="Password" disabled>
+        <label for="confirmpasswordInp">Confirm New Password</label>
+      </div>
+      <button type="button" class="btn btn-primary" style="float: right;" id="changePassBtn" disabled>Change Password</button>     
+    </form>
+    <br>
+    <br>
+    <form id="MainForm2" class="w-25 m-4">
+      <h2 class="mb-3">Change User Information</h2>
+
+      <div class="form-floating mb-3">
+        <input type="text" class="form-control" id="fnameInp" disabled>
+        <label for="fnameInp">First Name</label>
+      </div>
+      <div class="form-floating mb-3">
+        <input type="text" class="form-control" id="lnameInp" disabled>
+        <label for="lnameInp">Last Name</label>
+      </div>
+  
+      <button type="button" class="btn btn-primary" style="float: right;" id="changeUserInfoBtn" disabled>Change User Info</button>     
+    </form>
+    <!-- Option 1: Bootstrap Bundle with Popper -->
+   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-ka7Sk0Gln4gmtz2MlQnikT1wXgYsOg+OMhuP+IlRH9sENBO0LRn5q+8nbTov4+1p" crossorigin="anonymous"></script>
+
+    <script type="module">
+
+    
+
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+      import { getDatabase, get, ref, update, child } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js";
+      import { getAuth, onAuthStateChanged, EmailAuthProvider, signOut, updatePassword } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+      import { reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+      import { initializeAppCheck, ReCaptchaV3Provider, getToken } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app-check.js"; // Import App Check SDK
+   
+      const firebaseConfig = {
+        apiKey: "AIzaSyC4clpOpoYypz6yzhJmw1fxm__LejKa_LE",
+        authDomain: "myspecialinvitation-1c8dd.firebaseapp.com",
+        databaseURL: "https://myspecialinvitation-1c8dd-default-rtdb.europe-west1.firebasedatabase.app",
+        projectId: "myspecialinvitation-1c8dd",
+        storageBucket: "myspecialinvitation-1c8dd.firebasestorage.app",
+        messagingSenderId: "403148137311",
+        appId: "1:403148137311:web:ce3222e350332e2aa4ccea",
+        measurementId: "G-HYMN1BP86W"
+      };
+     
+      const app = initializeApp(firebaseConfig);
+    
+      // Pass your reCAPTCHA v3 site key (public key) to activate(). Make sure this
+      // key is the counterpart to the secret key you set in the Firebase console.
+      const appCheck = initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider('6LeEbKcqAAAAADNAegct7jWw-lhjV9mLBgC7nT5k'),
+        
+          // Optional argument. If true, the SDK automatically refreshes App Check
+          // tokens as needed.
+          isTokenAutoRefreshEnabled: true
+        });
+
+            
+      const db = getDatabase();
+      const auth = getAuth(app);
+      const dbRef = ref(db);
+
+      
+      // adding references
+      let emailbox = document.getElementById('emailInp');
+      let oldpassbox = document.getElementById('oldpasswordInp');
+      let passbox = document.getElementById('newpasswordInp');
+      let cpassbox = document.getElementById('confirmpasswordInp');
+      let changePasswordBtn = document.getElementById('changePassBtn');
+
+      let finp = document.getElementById('fnameInp');
+      let linp= document.getElementById('lnameInp');
+      let upUserInfoBtn = document.getElementById('changeUserInfoBtn');
+
+     
+
+      
+      //this will listen to auth function changes
+      onAuthStateChanged(auth, (user)=>{
+          if(user){
+              get(child(dbRef, 'UsersAuthList/' + user.uid)) // user information is stored in firebase UsersAuthList hierarchy
+              .then((snapshot)=>{
+                  finp.value = snapshot.val().firstname;
+                  linp.value = snapshot.val().lastname;
+                  finp.disabled = false; //enable the input
+                  linp.disabled = false; //enable the input
+                  upUserInfoBtn.disabled = false; //enable the input
+              })
+              emailbox.value = user.email;  // we will not enable (like did for elements below) this because the user does not have to change it, just for visualization
+              oldpassbox.disabled=false; 
+              passbox.disabled=false;
+              cpassbox.disabled=false;
+              changePasswordBtn.disabled=false;
+           }
+          else{
+               window.location='login.html';
+          }
+      })
+
+     
+  
+      let ChangePasswordFunc = () => {
+        if (isNullOrWhiteSpaces(oldpassbox.value) || isNullOrWhiteSpaces(passbox.value) || isNullOrWhiteSpaces(cpassbox.value)) {
+          alert("fill all fields!");
+          return;
+        }
+      
+        if (passbox.value != cpassbox.value) {
+          alert("passwords do not match");
+          return;
+        }
+      
+        const user = auth.currentUser;
+        const credentials = EmailAuthProvider.credential(user.email, oldpassbox.value);
+      
+        reauthenticateWithCredential(user, credentials)
+          .then(() => {
+            updatePassword(user, passbox.value)
+              .then(() => {
+                alert("password was updated");
+                Signout();
+              })
+              .catch((error) => {
+                alert("password not updated\n\n" + error);
+              });
+          })
+          .catch((error) => {
+            alert("password not updated, check the old password that you entered\n\n" + error);
+          });
+
+             
+
+
+      };
+      
+      let ChangeUserInfoFunc = () => {
+        if (isNullOrWhiteSpaces(finp.value) || isNullOrWhiteSpaces(linp.value)) {
+          alert("fill all fields!");
+          return;
+        }
+      
+        const user = auth.currentUser;
+      
+        update(ref(db, 'UsersAuthList/' + user.uid), {
+          firstname: finp.value,
+          lastname: linp.value,
+        })
+          .then(() => {alert("user info updated successfully");
+          })
+          .catch((error) => {
+            alert("there was a problem updating user info\n\n" + error);
+          });
+
+         
+      };
+      
+     
+
+      let Signout = () => {   // this "Signout" is locally defined
+      signOut(auth).then(() => {  // signout function from firebase
+           sessionStorage.removeItem("user-creds");
+           sessionStorage.removeItem("user-info");
+           window.location.href = 'login.html' 
+
+      })
+  }
+    
+    let isNullOrWhiteSpaces = val => {
+      val = val.toString();
+      return (val == null) || (val.replaceAll(' ', '').length < 1); // check null or whitespaces
+  }
+
+  // positioning of the eventlistener is very important, must be placed after the functions declearation
+  changePasswordBtn.addEventListener('click', ChangePasswordFunc);
+  upUserInfoBtn.addEventListener('click', ChangeUserInfoFunc);
+
+  
+
+</script>
+</body> 
+</html>

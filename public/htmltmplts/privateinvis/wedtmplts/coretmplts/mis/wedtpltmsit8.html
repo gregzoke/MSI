@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+    }
+
+    body {
+      overflow: hidden;
+    }
+
+    .invite-shell {
+      position: relative;
+      width: 100%;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .bg-layer-1,
+    .bg-layer-2 {
+      position: absolute;
+      inset: 0;
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+    }
+
+    .bg-layer-1 {
+      background-image: url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/plain-trsprt-bkgrnd.png');
+      z-index: 0;
+    }
+
+    .bg-layer-2 {
+      background-image: url('https://www.myspecialinvitation.com/SiteBkGrnd/prvt/4CornerFrame.png');
+      z-index: 1;
+      display: block;
+  
+
+      /* Background must be larger than the hero image */
+        background-size: min(65vw, 1000px) auto;  /* 65vw regulates the background dimention*/
+
+        background-position: center center;
+        background-repeat: no-repeat;
+        opacity: 1;
+    }
+
+    .content {
+      position: relative;
+      z-index: 2;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      box-sizing: border-box;
+    }
+
+    .split-shell {
+      width: 100%;
+      max-width: 1180px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      align-items: center;
+      gap: 36px;
+    }
+
+
+    .hero-side,
+    .accent-side {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 320px;
+    }
+
+    .hero-wrap {
+      width: 88%;
+      max-width: 100%;
+      text-align: center;
+    }
+
+    .hero-wrap img {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+      border-radius: 18px;
+      box-shadow: 0 10px 35px rgba(0,0,0,0.20);
+      border: 4px solid rgba(255,255,255,0.75);
+    }
+
+    /* Optional text under hero image */
+    .hero-wrap h1,
+    .hero-wrap h2,
+    .hero-wrap h3,
+    .hero-wrap h4,
+    .hero-wrap h5,
+    .hero-wrap h6,
+    .hero-wrap p {
+      margin-left: auto;
+      margin-right: auto;
+      text-align: center;
+      max-width: min(90%, 760px);
+      overflow-wrap: break-word;
+      line-height: 1.15;
+    }
+
+    .accent-box {
+      width: 100%;
+      height: 320px;
+      border-radius: 28px;
+      background: rgba(255,255,255,0.18);
+      opacity: 1;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.10);
+    }
+
+    .layout-left .hero-side { order: 1; }
+    .layout-left .accent-side { order: 2; }
+
+    .layout-right .hero-side { order: 2; }
+    .layout-right .accent-side { order: 1; }
+
+   /* Mobile */
+@media (max-width: 768px) {
+  .hero-wrap h1,
+  .hero-wrap h2,
+  .hero-wrap h3,
+  .hero-wrap h4,
+  .hero-wrap h5,
+  .hero-wrap h6,
+  .hero-wrap p {
+    max-width: 92%;
+    line-height: 1.1;
+  }
+  body {
+    overflow-y: auto;
+  }
+
+  .content {
+    min-height: 100svh;
+    padding: 14px;
+  }
+
+  .frame-shell {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .frame-inner {
+    width: 100%;
+  }
+
+  .hero-wrap {
+  width: 100%;
+  max-width: 100%;
+
+  /* Mobile X/Y adjustment */
+  transform: translate(-12px, 0px);
+}
+
+ .bg-layer-1 {
+  background-size: cover;
+  background-position: center center;
+}
+
+.hero-wrap img {
+  width: 62vw;
+  max-width: 100%;
+  max-height: 68svh;
+}
+
+}
+  </style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Great+Vibes&amp;display=swap">
+<style data-template-recipe-style>
+body {
+  font-family: 'Great Vibes', cursive;
+  font-size: 22px;
+}
+</style>
+</head>
+<body class="layout-left">
+  <div class="invite-shell">
+    <div class="bg-layer-1"></div>
+    <div class="bg-layer-2"></div>
+
+    <div class="content">
+      <div class="split-shell">
+        <div class="hero-side">
+          <div class="hero-wrap hero-main">
+            <img src="https://www.myspecialinvitation.com/img/prvt/wed/redblurose-2.jpg" alt="Invitation image" />
+          <!--   <img src="https://www.myspecialinvitation.com/img/prvt/wed/redblurose-2.jpg" alt="Invitation image" /> -->
+          </div>
+        </div>
+
+        <div class="accent-side">
+          <div class="accent-box accent-soft"><h3>{{tplRequestText}}</h3><h3>{{tplDecisionText}}</h3></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
