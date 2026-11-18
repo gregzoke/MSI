@@ -11,7 +11,8 @@ console.log("[MSI] people.js VERSION = 2026-06-consistent-section-display-v1");
 
 import { loadTemplateByCurrentSelection, restoreFormData, unlockFormSection, toggleButtonState, addDropdownListener } from "./LocFtns/functions.js";
 import { getAuth, signOut, onAuthStateChanged, setPersistence, browserLocalPersistence, getRedirectResult, connectAuthEmulator, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
-import { storage, appCheck, app } from "./modules/firebase-init.js"; // 2 dots because location is 2 folders up.
+import { getToken as getAppCheckToken } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app-check.js";
+import { storage, appCheck, app, authReady } from "./modules/firebase-init.js"; // 2 dots because location is 2 folders up.
 import { restoreFormSectionFromSession } from "/modules/form-save-restore.js";
 //import { highlightField, setupRadioLogic, populateAllDropdowns, setupCountryCityChaining, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
 import { highlightField, setupRadioLogic, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
@@ -54,6 +55,23 @@ const uploadStorage = (function () {
 const auth = getAuth(app);
 const db = getDatabase(app);
 
+async function requireInvitationUser() {
+  await authReady;
+  const user = auth.currentUser;
+  if (!user?.uid) {
+    alert(msiPeopleT_(
+      "people.errors.not_signed_in",
+      "Not signed in."
+    ));
+    return null;
+  }
+  return user;
+}
+
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) safeHideSummaryModal();
+});
+
 // Local/Prod detection
 const IS_LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
 
@@ -83,22 +101,22 @@ window.msiRevokeConsent = function () {
 //   ::::::::::::::::::::::::::::::::::::::::.:::::USER SIGN-OUT::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 //  ::::::::::::::::::::::::::::::::::::::::::::::::BEGIN:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
-  let UserCreds = JSON.parse(sessionStorage.getItem("user-creds"));
-  let UserInfo = JSON.parse(sessionStorage.getItem("user-info"));
-  let SignoutBtn = document.getElementById('signoutbutton');
- 
-      
-  let Signout = () => {
-      signOut(auth).then(() => {  // signout function from firebase
-           sessionStorage.removeItem("user-creds");
-           sessionStorage.removeItem("user-info");
-           window.location.href = 'login.html' 
+let UserCreds = JSON.parse(sessionStorage.getItem("user-creds"));
+let UserInfo = JSON.parse(sessionStorage.getItem("user-info"));
+let SignoutBtn = document.getElementById('signoutbutton');
 
-      })
-  }
 
-  SignoutBtn?.addEventListener("click", Signout);  
-   
+let Signout = () => {
+  signOut(auth).then(() => {  // signout function from firebase
+    sessionStorage.removeItem("user-creds");
+    sessionStorage.removeItem("user-info");
+    window.location.href = 'login.html'
+
+  })
+}
+
+SignoutBtn?.addEventListener("click", Signout);
+
 //   ::::::::::::::::::::::::::::::::::::::::.:::::USER SIGN-OUT::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 ////////::::::::::::::::::::::::::::::::END:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::////
 
@@ -141,7 +159,12 @@ window.msiRevokeConsent = function () {
         console.warn("[TRIPWIRE] Duplicate submit while busy:", url);
         // You can either THROW (strict) or RETURN the in-flight promise (coalesce).
         // Strict (recommended):
-        throw new Error("Blocked: duplicate submit while busy.");
+        throw new Error(
+          msiPeopleT_(
+            "people.errors.duplicate_submit",
+            "A submission is already in progress. Please wait."
+          )
+        );
         // If you prefer coalescing instead, comment the line above and implement a Map-based reuse.
       }
       inflight.add(url);
@@ -268,6 +291,133 @@ function getFnBase() {
 }
 
 
+// ADD: Load customer-visible PDF/QR unit price
+// from the central public MSI pricing catalogue.
+// Backend/Stripe pricing remains authoritative.
+function formatMsiPublicPrice_(amount, currency = "EUR") {
+  const n = Number(amount);
+
+  if (!Number.isFinite(n) || n < 0) {
+    return "";
+  }
+
+  const code = String(currency || "EUR")
+    .trim()
+    .toUpperCase();
+
+  const digits = Number.isInteger(n) ? 0 : 2;
+
+  try {
+    return new Intl.NumberFormat("en-IE", {
+      style: "currency",
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: 2
+    }).format(n);
+  } catch {
+    return `${n.toFixed(digits)} ${code}`;
+  }
+}
+
+
+async function loadMsiPdfQrPublicPrice_() {
+  const priceEl =
+    document.getElementById("pdfQrUnitPriceDisplay");
+
+  if (!priceEl) return;
+
+  try {
+    const response = await fetch(
+      `${getFnBase()}/getPublicPricingCatalog`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json"
+        },
+        cache: "no-store"
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const data = await response.json();
+
+    const pdfQr =
+      data?.products?.msi_invitation?.pdf_qr || {};
+
+    const amount =
+      Number(pdfQr.amountPerUnit);
+
+    const currency =
+      String(data?.currency || "EUR")
+        .trim()
+        .toUpperCase();
+
+    if (
+      data?.ok !== true ||
+      pdfQr.active === false ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
+      throw new Error(
+        "Invalid public PDF/QR pricing payload."
+      );
+    }
+
+    const formattedPrice =
+      formatMsiPublicPrice_(amount, currency);
+
+    priceEl.textContent =
+      msiPeopleT_(
+        "people.pdf_qr.price_per_ticket",
+        "— {{price}} per ticket",
+        { price: formattedPrice }
+      );
+
+    priceEl.hidden = false;
+
+    console.log("[MSI PUBLIC PRICING]", {
+      version: String(data.version || ""),
+      source: String(data.source || ""),
+      currency,
+      pdfQrUnitAmount: amount
+    });
+
+  } catch (error) {
+    priceEl.textContent = "";
+    priceEl.hidden = true;
+
+    console.warn(
+      "[MSI PUBLIC PRICING] load failed:",
+      error?.message || error
+    );
+  }
+}
+
+
+// ADD: initial central price load + re-render after language changes
+/*  
+This deliberately re-reads the public central catalogue when the language changes.
+ That's a tiny GET request and keeps the implementation simple and authoritative.
+*/
+document.addEventListener("DOMContentLoaded", () => {
+  loadMsiPdfQrPublicPrice_();
+
+  if (
+    window.i18next?.on &&
+    !window.__msiPdfQrPricingI18nBound
+  ) {
+    window.__msiPdfQrPricingI18nBound = true;
+
+    window.i18next.on("languageChanged", () => {
+      loadMsiPdfQrPublicPrice_();
+    });
+  }
+});
+
+
 //This ensures that when translation is add, it
 // will save the selected value as msiSelectedLanguage, 
 // and overrides automatic language detection.
@@ -309,6 +459,80 @@ function getCurrentInvitationLanguage_() {
   }
 
   return "en";
+}
+
+/* =========================================================
+   ID: [PEOPLE_DYNAMIC_I18N_HELPERS_v1]
+   Translation helpers for text created dynamically by people.js.
+   ========================================================= */
+function msiPeopleT_(key, fallback = "", vars = {}) {
+  const fallbackText = String(fallback ?? "");
+
+  try {
+    const i18n = window.i18next;
+    if (i18n && typeof i18n.t === "function" && i18n.isInitialized === true) {
+      return String(i18n.t(key, { defaultValue: fallbackText, ...vars }));
+    }
+  } catch (error) {
+    console.warn("[PEOPLE-DYNAMIC-I18N] fallback used:", key, error?.message || error);
+  }
+
+  let result = fallbackText;
+  Object.entries(vars || {}).forEach(([name, value]) => {
+    result = result.replaceAll(`{{${name}}}`, String(value ?? ""));
+  });
+  return result;
+}
+
+function msiPeopleRequired_(fieldKey, fieldFallback, vars = {}) {
+  const field = msiPeopleT_(fieldKey, fieldFallback, vars);
+  return msiPeopleT_(
+    "people.validation.required_field",
+    "{{field}} is required.",
+    { field }
+  );
+}
+
+function getSelectedInvitationTypeLabel_(fallback = "") {
+  const privateSel = document.getElementById("privateInvitations");
+  const corporateSel = document.getElementById("corporateInvitations");
+
+  const privateText =
+    privateSel && privateSel.selectedIndex > 0
+      ? String(privateSel.options[privateSel.selectedIndex]?.text || "").trim()
+      : "";
+
+  const corporateText =
+    corporateSel && corporateSel.selectedIndex > 0
+      ? String(corporateSel.options[corporateSel.selectedIndex]?.text || "").trim()
+      : "";
+
+  return privateText || corporateText || String(fallback || "").trim();
+}
+
+function getSelectedEventTypeLabel_(eventNumber) {
+  const select = document.getElementById(`tpy${Number(eventNumber)}Evt`);
+  if (!select) return "";
+
+  const rawValue = String(select.value || "").trim();
+  if (!rawValue) return "";
+
+  const selectedText = String(select.options?.[select.selectedIndex]?.text || "").trim();
+  return selectedText || rawValue;
+}
+
+function getMsiImageModeSummaryLabel_(mode) {
+  const normalized = String(mode || "").toLowerCase().trim();
+
+  if (normalized === "user" || normalized === "usr") {
+    return msiPeopleT_("people.summary.image_mode_user", "Personal image");
+  }
+
+  if (["msi", "mis", "core", "default"].includes(normalized)) {
+    return msiPeopleT_("people.summary.image_mode_msi", "MySpecialInvitation image");
+  }
+
+  return msiPeopleT_("people.summary.not_selected", "(not selected)");
 }
 
 /** ::::::::::::::::visible/open-event validator
@@ -357,14 +581,78 @@ function msiEventBlockHasAnyValue_(eventNumber) {
   });
 }
 
-function isMsiEventBlockManuallyHidden_(block) {
-  if (!block) return true;
+
+/* =========================================================
+   ID: [REMOVED_OPTIONAL_EVENTS_GUARD_v1]
+   Prevents Event 2 / Event 3 from being revived by Phase-2
+   "show all fields" logic during submit/validation/modal cycles.
+   ========================================================= */
+
+function isMsiOptionalEventBlockId_(id) {
+  return id === "event2BlockWed" || id === "event3BlockWed";
+}
+
+function isMsiOptionalEventRemovedByUser_(block) {
+  if (!block) return false;
+
+  const blockId = String(block.id || "").trim();
+  if (!isMsiOptionalEventBlockId_(blockId)) return false;
+
+  let storedHidden = false;
+  try {
+    storedHidden = sessionStorage.getItem(`msi_hidden_${blockId}`) === "1";
+  } catch { }
+
+  const memoryHidden =
+    window.__msiRemovedOptionalEvents instanceof Set &&
+    window.__msiRemovedOptionalEvents.has(blockId);
 
   return (
+    storedHidden ||
+    memoryHidden ||
     block.classList.contains("msi-event-manually-hidden") ||
     block.dataset.msiHiddenEvent === "1" ||
     block.getAttribute("aria-hidden") === "true"
   );
+}
+
+function isInsideMsiRemovedOptionalEvent_(el) {
+  if (!el) return false;
+
+  const event2 = document.getElementById("event2BlockWed");
+  const event3 = document.getElementById("event3BlockWed");
+
+  return [event2, event3].some((block) => {
+    return !!block && isMsiOptionalEventRemovedByUser_(block) && (el === block || block.contains(el));
+  });
+}
+
+function forceKeepMsiRemovedOptionalEventsHidden_() {
+  ["event2BlockWed", "event3BlockWed"].forEach((blockId) => {
+    const block = document.getElementById(blockId);
+    if (!block || !isMsiOptionalEventRemovedByUser_(block)) return;
+
+    block.classList.add("msi-event-manually-hidden");
+    block.dataset.msiHiddenEvent = "1";
+    block.setAttribute("aria-hidden", "true");
+    block.style.setProperty("display", "none", "important");
+
+    setMsiEventBlockControlsDisabled_(block, true);
+  });
+}
+
+
+function isMsiEventBlockManuallyHidden_(block) {
+  if (!block) return true;
+
+  const blockId = String(block.id || "").trim();
+
+  let storedHidden = false;
+  try {
+    storedHidden = !!blockId && sessionStorage.getItem(`msi_hidden_${blockId}`) === "1";
+  } catch { }
+
+  return isMsiOptionalEventRemovedByUser_(block);
 }
 
 function isMsiEventBlockActuallyVisible_(block) {
@@ -397,10 +685,19 @@ function syncMsiEventBlockBeforeRead_(eventNumber) {
   const actuallyVisible = isMsiEventBlockActuallyVisible_(block);
 
   // Removed/hidden optional event stays excluded.
-  if (manuallyHidden && !hasAnyValue) {
+  // A removed Event 2/Event 3 must not be revived by stale values.
+  //This is the important correction. Once the user has explicitly 
+  // removed Event 2 or Event 3, syncMsiEventBlockBeforeRead_() must respect that state.
+  if (manuallyHidden) {
+    block.classList.add("msi-event-manually-hidden");
+    block.dataset.msiHiddenEvent = "1";
+    block.setAttribute("aria-hidden", "true");
+    block.style.setProperty("display", "none", "important");
     setMsiEventBlockControlsDisabled_(block, true);
     return false;
   }
+  //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
 
   // Important correction:
   // If the user goes back from the modal, adds Event 2/Event 3,
@@ -433,43 +730,19 @@ function validateMsiOpenEventFields_() {
 
   const missing = [];
 
+  const fieldDefs = [
+    ["Evt", "people.summary.type", "Type"],
+    ["Dt", "people.summary.date", "Date"],
+    ["Tm", "people.summary.time", "Time"],
+    ["Ctry", "people.events.country", "Country"],
+    ["Cty", "people.events.city", "City"],
+    ["Adrs", "people.events.address", "Address"]
+  ];
+
   const eventDefs = [
-    {
-      number: 1,
-      required: true,
-      fields: [
-        ["tpy1Evt", "Event 1 type"],
-        ["tpy1Dt", "Event 1 date"],
-        ["tpy1Tm", "Event 1 time"],
-        ["tpy1Ctry", "Event 1 country"],
-        ["tpy1Cty", "Event 1 city"],
-        ["tpy1Adrs", "Event 1 address"]
-      ]
-    },
-    {
-      number: 2,
-      required: false,
-      fields: [
-        ["tpy2Evt", "Event 2 type"],
-        ["tpy2Dt", "Event 2 date"],
-        ["tpy2Tm", "Event 2 time"],
-        ["tpy2Ctry", "Event 2 country"],
-        ["tpy2Cty", "Event 2 city"],
-        ["tpy2Adrs", "Event 2 address"]
-      ]
-    },
-    {
-      number: 3,
-      required: false,
-      fields: [
-        ["tpy3Evt", "Event 3 type"],
-        ["tpy3Dt", "Event 3 date"],
-        ["tpy3Tm", "Event 3 time"],
-        ["tpy3Ctry", "Event 3 country"],
-        ["tpy3Cty", "Event 3 city"],
-        ["tpy3Adrs", "Event 3 address"]
-      ]
-    }
+    { number: 1, required: true },
+    { number: 2, required: false },
+    { number: 3, required: false }
   ];
 
   for (const eventDef of eventDefs) {
@@ -479,19 +752,37 @@ function validateMsiOpenEventFields_() {
       continue;
     }
 
-    for (const [id, label] of eventDef.fields) {
+    for (const [suffix, fieldKey, fieldFallback] of fieldDefs) {
+      const id = `tpy${eventDef.number}${suffix}`;
       const value = getMsiTrimmedValue_(id);
 
       if (!value) {
         highlightField?.(id);
-        missing.push(label);
+
+        const field = msiPeopleT_(fieldKey, fieldFallback);
+        const eventField = msiPeopleT_(
+          "people.validation.event_field",
+          "Event {{number}}: {{field}}",
+          { number: eventDef.number, field }
+        );
+
+        missing.push(
+          msiPeopleT_(
+            "people.validation.required_field",
+            "{{field}} is required.",
+            { field: eventField }
+          )
+        );
       }
     }
   }
 
   if (missing.length) {
     return [
-      "Please complete all open events, or remove Event 2 / Event 3 if they are not needed.",
+      msiPeopleT_(
+        "people.validation.complete_open_events",
+        "Please complete all open events, or remove Event 2 / Event 3 if they are not needed."
+      ),
       ...missing
     ];
   }
@@ -513,35 +804,54 @@ function generateMsiOpenEventSummaryRows_() {
   syncMsiOptionalEventBlocksBeforeRead_();
 
   const rows = [];
+  const emptyText = msiPeopleT_("people.summary.empty", "(empty)");
+
+  const labels = {
+    type: escapeMsiHtml_(msiPeopleT_("people.summary.type", "Type")),
+    date: escapeMsiHtml_(msiPeopleT_("people.summary.date", "Date")),
+    time: escapeMsiHtml_(msiPeopleT_("people.summary.time", "Time")),
+    country: escapeMsiHtml_(msiPeopleT_("people.events.country", "Country")),
+    city: escapeMsiHtml_(msiPeopleT_("people.events.city", "City")),
+    address: escapeMsiHtml_(msiPeopleT_("people.events.address", "Address")),
+    comment: escapeMsiHtml_(msiPeopleT_("people.events.comment", "Comment"))
+  };
 
   [1, 2, 3].forEach((n) => {
     if (!isMsiEventBlockOpen_(n)) return;
 
-    const evt = getMsiTrimmedValue_(`tpy${n}Evt`);
-    const dt = getMsiTrimmedValue_(`tpy${n}Dt`);
-    const tm = getMsiTrimmedValue_(`tpy${n}Tm`);
-    const ctry = getMsiTrimmedValue_(`tpy${n}Ctry`);
-    const cty = getMsiTrimmedValue_(`tpy${n}Cty`);
-    const adrs = getMsiTrimmedValue_(`tpy${n}Adrs`);
+    const evt = getSelectedEventTypeLabel_(n) || emptyText;
+    const dt = getMsiTrimmedValue_(`tpy${n}Dt`) || emptyText;
+    const tm = getMsiTrimmedValue_(`tpy${n}Tm`) || emptyText;
+    const ctry = getMsiTrimmedValue_(`tpy${n}Ctry`) || emptyText;
+    const cty = getMsiTrimmedValue_(`tpy${n}Cty`) || emptyText;
+    const adrs = getMsiTrimmedValue_(`tpy${n}Adrs`) || emptyText;
     const cmnt = getMsiTrimmedValue_(`tpy${n}Cmnt`);
+
+    const eventHeading = escapeMsiHtml_(
+      msiPeopleT_("people.summary.event_number", "Event {{number}}", { number: n })
+    );
 
     rows.push(`
       <div class="mb-2">
-        <strong>Event ${n}</strong>
+        <strong>${eventHeading}</strong>
         <ul>
-          <li><strong>Type:</strong> ${escapeMsiHtml_(evt || "(empty)")}</li>
-          <li><strong>Date:</strong> ${escapeMsiHtml_(dt || "(empty)")}</li>
-          <li><strong>Time:</strong> ${escapeMsiHtml_(tm || "(empty)")}</li>
-          <li><strong>Country:</strong> ${escapeMsiHtml_(ctry || "(empty)")}</li>
-          <li><strong>City:</strong> ${escapeMsiHtml_(cty || "(empty)")}</li>
-          <li><strong>Address:</strong> ${escapeMsiHtml_(adrs || "(empty)")}</li>
-          ${cmnt ? `<li><strong>Comment:</strong> ${escapeMsiHtml_(cmnt)}</li>` : ""}
+          <li><strong>${labels.type}:</strong> ${escapeMsiHtml_(evt)}</li>
+          <li><strong>${labels.date}:</strong> ${escapeMsiHtml_(dt)}</li>
+          <li><strong>${labels.time}:</strong> ${escapeMsiHtml_(tm)}</li>
+          <li><strong>${labels.country}:</strong> ${escapeMsiHtml_(ctry)}</li>
+          <li><strong>${labels.city}:</strong> ${escapeMsiHtml_(cty)}</li>
+          <li><strong>${labels.address}:</strong> ${escapeMsiHtml_(adrs)}</li>
+          ${cmnt ? `<li><strong>${labels.comment}:</strong> ${escapeMsiHtml_(cmnt)}</li>` : ""}
         </ul>
       </div>
     `);
   });
 
-  return rows.join("") || `<p class="text-muted">No event details found.</p>`;
+  const noDetails = escapeMsiHtml_(
+    msiPeopleT_("people.summary.no_event_details", "No event details found.")
+  );
+
+  return rows.join("") || `<p class="text-muted">${noDetails}</p>`;
 }
 
 //:::::::::::::::::::END::::::::::::::::::::::::::::::::
@@ -585,7 +895,13 @@ function validateOneMsiEventDate_(el, range = getMsiAllowedEventDateRange_()) {
 
   if (value < range.min || value > range.max) {
     el.classList.add("is-invalid");
-    alert(`Please select a date between ${range.min} and ${range.max}.`);
+    alert(
+      msiPeopleT_(
+        "people.validation.date_range",
+        "Please select a date between {{min}} and {{max}}.",
+        { min: range.min, max: range.max }
+      )
+    );
     el.value = "";
     el.focus?.();
     return false;
@@ -769,9 +1085,15 @@ function applyPortalLinks(scopes = []) {
     String(s.kind || "").toLowerCase() === "scanner"
   );
 
+  // ADD — A qualifying invitation owner may enter MSI QR to view
+  // pricing and purchase scanner service. Scanning remains entitlement-gated.
+  const canEnterScannerPortal = hasHost || hasScanner;
+
   if (hostWrap) hostWrap.style.display = hasHost ? "block" : "none";
   if (agentWrap) agentWrap.style.display = hasAgent ? "block" : "none";
-  if (scannerWrap) scannerWrap.style.display = hasScanner ? "block" : "none";
+  if (scannerWrap) {
+    scannerWrap.style.display = canEnterScannerPortal ? "block" : "none";
+  }
 
   const hostScope =
     scopes.find(s => ["host", "admin"].includes(String(s.kind || "").toLowerCase())) || null;
@@ -786,7 +1108,20 @@ function applyPortalLinks(scopes = []) {
 
   if (hostLink && hostScope?.landingUrl) hostLink.href = hostScope.landingUrl;
   if (agentLink && agentScope?.landingUrl) agentLink.href = agentScope.landingUrl;
-  if (scannerLink && scannerScope?.landingUrl) scannerLink.href = scannerScope.landingUrl;
+  if (scannerLink) {
+    if (scannerScope?.landingUrl) {
+      scannerLink.href = scannerScope.landingUrl;
+    } else if (hasHost) {
+      const isDevHost =
+        location.hostname === "localhost" ||
+        location.hostname === "127.0.0.1" ||
+        location.hostname.includes("myspecialinvitation-dev");
+
+      scannerLink.href = isDevHost
+        ? "https://msiqrcode-dev.web.app/delegates.html"
+        : "https://www.msiqrcode.com/delegates.html";
+    }
+  }
 }
 
 
@@ -964,7 +1299,12 @@ function showAllFormElementsAfterPicker(sectionId = "section2", uploadId = "uplo
   // Unhide everything under section
   const walker = document.createTreeWalker(section, NodeFilter.SHOW_ELEMENT);
   let node;
-  while ((node = walker.nextNode())) unhide(node);
+  while ((node = walker.nextNode())) {
+    if (isInsideMsiRemovedOptionalEvent_(node)) continue;
+    unhide(node);
+  }
+
+  forceKeepMsiRemovedOptionalEventsHidden_();
 
   // Then hide the upload block entirely and disable its radios
   if (upload) {
@@ -994,15 +1334,22 @@ function showInlineOpenLink(url) {
   slot.style.marginTop = "1rem";
   host.appendChild(slot);
 
+  const readyLabel = escapeMsiHtml_(
+    msiPeopleT_("people.status.invitation_ready", "✅ Your invitation is ready.")
+  );
+  const openLabel = escapeMsiHtml_(
+    msiPeopleT_("people.actions.open_invitation", "Open invitation")
+  );
+
   // button layout (no link, no alert)
   slot.innerHTML = `
     <div class="alert alert-success" role="alert" style="margin-bottom:12px">
-      ✅ Your invitation is ready.
+      ${readyLabel}
     </div>
     <div id="openBtnWrap" class="d-grid gap-2">
       <button id="openInvitationBtn" class="btn btn-primary fw-semibold">
         <span class="spinner-border spinner-border-sm me-2 d-none" role="status" aria-hidden="true"></span>
-        <span class="btn-text">Open invitation</span>
+        <span class="btn-text">${openLabel}</span>
       </button>
     </div>
   `;
@@ -1021,7 +1368,7 @@ function showInlineOpenLink(url) {
   btn.addEventListener("click", () => {
     btn.disabled = true;
     spinner.classList.remove("d-none");
-    btnText.textContent = "Opening...";
+    btnText.textContent = msiPeopleT_("people.actions.opening", "Opening…");
     btn.classList.add("btn-secondary");
 
     // Delay a bit to show spinner
@@ -1047,7 +1394,12 @@ window.validateGuestList = window.validateGuestList || function validateGuestLis
 
   const count = Number((sel?.value || "").trim());
   if (!Number.isFinite(count) || count <= 0) {
-    alert("Please select the number of guests.");
+    alert(
+      msiPeopleT_(
+        "people.validation.select_guest_count",
+        "Please select the number of guests."
+      )
+    );
     sel?.focus?.();
     return false;
   }
@@ -1056,14 +1408,26 @@ window.validateGuestList = window.validateGuestList || function validateGuestLis
   const inputs = Array.from(list?.querySelectorAll("input, textarea") || []);
 
   if (inputs.length !== count) {
-    alert(`Please generate exactly ${count} guest fields.`);
+    alert(
+      msiPeopleT_(
+        "people.validation.generate_guest_fields",
+        "Please generate exactly {{count}} guest fields.",
+        { count }
+      )
+    );
     return false;
   }
 
   for (let i = 0; i < count; i++) {
     const v = (inputs[i]?.value || "").trim();
     if (!v) {
-      alert(`Guest ${i + 1} name is required.`);
+      alert(
+        msiPeopleT_(
+          "people.validation.guest_name_required",
+          "Guest {{number}} name is required.",
+          { number: i + 1 }
+        )
+      );
       inputs[i]?.focus?.();
       return false;
     }
@@ -1107,14 +1471,16 @@ function validatePdfQrPackage_() {
   // PDF/QR package requires the guest-list workflow.
   if (!guestYes?.checked) {
     alert(
-      "Personalized PDF/QR tickets require guest names. " +
-      "Please select 'Yes' for guest list and add the guest names first."
+      msiPeopleT_(
+        "people.pdf_qr.alert_requires_guest_names",
+        "Personalized PDF/QR tickets require guest names. Please select 'Yes' for guest list and add the guest names first."
+      )
     );
 
     try {
       guestBlock?.scrollIntoView({ behavior: "smooth", block: "center" });
       guestYes?.focus?.();
-    } catch {}
+    } catch { }
 
     return false;
   }
@@ -1130,15 +1496,22 @@ function validatePdfQrPackage_() {
   if (!pdfQrQuantity || pdfQrQuantity <= 0) {
     input?.classList.add("is-invalid");
     input?.focus?.();
-    alert("Please enter the number of personalized PDF/QR tickets you want to buy.");
+    alert(
+      msiPeopleT_(
+        "people.pdf_qr.quantity_required",
+        "Please enter the number of personalized PDF/QR tickets you want to buy."
+      )
+    );
     return false;
   }
 
   if (guestCount <= 0) {
     input?.classList.add("is-invalid");
     alert(
-      "No valid guest names were found. " +
-      "Please add guest names before selecting personalized PDF/QR tickets."
+      msiPeopleT_(
+        "people.pdf_qr.alert_no_valid_guest_names",
+        "No valid guest names were found. Please add guest names before selecting personalized PDF/QR tickets."
+      )
     );
     return false;
   }
@@ -1149,10 +1522,11 @@ function validatePdfQrPackage_() {
     input?.classList.add("is-invalid");
     input?.focus?.();
     alert(
-      `PDF/QR quantity must match the number of valid guest names for now.\n\n` +
-      `Guest names entered: ${guestCount}\n` +
-      `PDF/QR quantity selected: ${pdfQrQuantity}\n\n` +
-      `Please set PDF/QR quantity to ${guestCount}, or adjust the guest list.`
+      msiPeopleT_(
+        "people.pdf_qr.alert_quantity_mismatch",
+        "PDF/QR quantity must match the number of valid guest names for now.\n\nGuest names entered: {{guestCount}}\nPDF/QR quantity selected: {{pdfQrQuantity}}\n\nPlease set PDF/QR quantity to {{guestCount}}, or adjust the guest list.",
+        { guestCount, pdfQrQuantity }
+      )
     );
     return false;
   }
@@ -1175,30 +1549,40 @@ function syncPdfQrQuantitySuggestion_() {
     input.value = "";
     input.classList.remove("is-invalid");
     if (hint) {
-      hint.textContent = "PDF/QR tickets are not selected. You will only be charged for the digital invitation.";
+      hint.textContent = msiPeopleT_(
+        "people.pdf_qr.hint_digital_only",
+        "PDF/QR tickets are not selected. You will only be charged for the digital invitation."
+      );
     }
     return;
   }
 
- const guestCount = getCurrentGuestCountForPricing_();
-const guestYes = document.getElementById("radioYesInvtWed")?.checked === true;
+  const guestCount = getCurrentGuestCountForPricing_();
+  const guestYes = document.getElementById("radioYesInvtWed")?.checked === true;
 
-if (!input.value && guestCount > 0) {
-  input.value = String(guestCount);
-}
-
-if (hint) {
-  if (!guestYes) {
-    hint.textContent =
-      "PDF/QR tickets require guest names. Select 'Yes' for guest list and add the guest names first.";
-  } else if (guestCount > 0) {
-    hint.textContent =
-      `Guest names detected: ${guestCount}. For now, PDF/QR ticket quantity must match guest names.`;
-  } else {
-    hint.textContent =
-      "No guest names detected yet. Add guest names first, then select PDF/QR tickets.";
+  if (!input.value && guestCount > 0) {
+    input.value = String(guestCount);
   }
-}
+
+  if (hint) {
+    if (!guestYes) {
+      hint.textContent = msiPeopleT_(
+        "people.pdf_qr.hint_requires_guest_names",
+        "PDF/QR tickets require guest names. Select 'Yes' for guest list and add the guest names first."
+      );
+    } else if (guestCount > 0) {
+      hint.textContent = msiPeopleT_(
+        "people.pdf_qr.hint_guest_count",
+        "Guest names detected: {{count}}. For now, PDF/QR ticket quantity must match guest names.",
+        { count: guestCount }
+      );
+    } else {
+      hint.textContent = msiPeopleT_(
+        "people.pdf_qr.hint_no_guest_names",
+        "No guest names detected yet. Add guest names first, then select PDF/QR tickets."
+      );
+    }
+  }
 
 }
 
@@ -1241,14 +1625,22 @@ function setSubmitBusy(on) {
 }
 
 
-function showEditLoading(msg = "Loading your draft…") {
+function showEditLoading(msg = "") {
   if (document.getElementById("msiEditLoading")) return;
 
   const el = document.createElement("div");
   el.id = "msiEditLoading";
   el.className = "alert alert-info";
   el.style.marginTop = "10px";
-  el.innerHTML = `<strong>EDIT MODE:</strong> ${msg}`;
+
+  const modeLabel = escapeMsiHtml_(
+    msiPeopleT_("people.edit.mode", "EDIT MODE")
+  );
+  const loadingMessage = escapeMsiHtml_(
+    msg || msiPeopleT_("people.edit.loading_draft", "Loading your draft…")
+  );
+
+  el.innerHTML = `<strong>${modeLabel}:</strong> ${loadingMessage}`;
   (document.querySelector(".container") || document.body).prepend(el);
 }
 
@@ -1326,6 +1718,12 @@ function startNewTicketSession() {
   sessionStorage.setItem("idempKey", buildIdempotencyKey());
   sessionStorage.removeItem("finalTicketId");
   sessionStorage.removeItem("lastPublishedUrl");
+
+  try {
+    sessionStorage.removeItem("msi_hidden_event2BlockWed");
+    sessionStorage.removeItem("msi_hidden_event3BlockWed");
+  } catch { }
+
   window.__msiDraftSaved = false;
   window.__msiSubmitFinalized = false;
   console.log("[IDEMP] new ticket session started");
@@ -1333,22 +1731,9 @@ function startNewTicketSession() {
 
 function updateInvitationPageTitle() {
   const titleEl = document.getElementById("invitationPageTitle");
-  const privateSel = document.getElementById("privateInvitations");
-  const corporateSel = document.getElementById("corporateInvitations");
-
   if (!titleEl) return;
 
-  const privateText =
-    privateSel && privateSel.selectedIndex > 0
-      ? privateSel.options[privateSel.selectedIndex].text.trim()
-      : "";
-
-  const corporateText =
-    corporateSel && corporateSel.selectedIndex > 0
-      ? corporateSel.options[corporateSel.selectedIndex].text.trim()
-      : "";
-
-  const chosenLabel = privateText || corporateText;
+  const chosenLabel = getSelectedInvitationTypeLabel_("");
 
   if (!chosenLabel) {
     titleEl.textContent = "";
@@ -1356,9 +1741,15 @@ function updateInvitationPageTitle() {
     return;
   }
 
-  titleEl.textContent = `YOU ARE ON ${chosenLabel.toUpperCase()} INVITATION PAGE`;
-  titleEl.style.display = "block";
+  const translatedTitle = msiPeopleT_(
+    "people.dynamic.page_title",
+    "YOU ARE ON {{type}} INVITATION PAGE",
+    { type: chosenLabel }
+  );
 
+  const language = getCurrentInvitationLanguage_();
+  titleEl.textContent = translatedTitle.toLocaleUpperCase(language);
+  titleEl.style.display = "block";
 }
 
 
@@ -1476,7 +1867,7 @@ async function initPhase2Once() {
   document.getElementById("radioUseImageNo_wed")?.setAttribute("disabled", "true");
 
   wireMsiEventDateLimits_();
- 
+
   // 2) Lightweight Phase-2 setup.
   // Country/city are now free-text inputs, so do not load or populate
   // the old country/city dropdown dataset here.
@@ -1513,34 +1904,38 @@ function bindGuestListUIOnce() {
     list.innerHTML = "";
   }
 
- function renderList(count) {
-  clearList();
+  function renderList(count) {
+    clearList();
 
-  const n = Number(count);
-  if (!Number.isFinite(n) || n <= 0) return;
+    const n = Number(count);
+    if (!Number.isFinite(n) || n <= 0) return;
 
-  for (let i = 1; i <= n; i++) {
-    const defaultGuestName = `Guest-No.${i}`;
+    for (let i = 1; i <= n; i++) {
+      const defaultGuestName = msiPeopleT_(
+        "people.personalization.default_guest_name",
+        "Guest-No.{{number}}",
+        { number: i }
+      );
 
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "form-control listItem mb-2";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "form-control listItem mb-2";
 
-    // Existing UI, now with real default value.
-    input.value = defaultGuestName;
-    input.placeholder = defaultGuestName;
+      // Existing UI, now with real default value.
+      input.value = defaultGuestName;
+      input.placeholder = defaultGuestName;
 
-    // Useful for future checks/debugging.
-    input.dataset.defaultGuestName = defaultGuestName;
+      // Useful for future checks/debugging.
+      input.dataset.defaultGuestName = defaultGuestName;
 
-    input.maxLength = 80;
-    list.appendChild(input);
+      input.maxLength = 80;
+      list.appendChild(input);
+    }
+
+    try {
+      syncPdfQrQuantitySuggestion_?.();
+    } catch { }
   }
-
-  try {
-    syncPdfQrQuantitySuggestion_?.();
-  } catch {}
-}
 
   function applyGuestMode() {
     const on = !!yes.checked;
@@ -1560,10 +1955,10 @@ function bindGuestListUIOnce() {
   // This keeps the PDF/QR quantity hint synchronized 
   // immediately after guest fields are generated
   sel.addEventListener("change", () => {
-  renderList(sel.value);
-  try {
-    syncPdfQrQuantitySuggestion_?.();
-  } catch {}
+    renderList(sel.value);
+    try {
+      syncPdfQrQuantitySuggestion_?.();
+    } catch { }
   });
 
   // initial state
@@ -1919,12 +2314,38 @@ function getTicketEditLockReason_(ticket) {
   const paymentStatus = String(ticket?.payment?.status || "").trim().toLowerCase();
   const s = accessStatus || paymentStatus || "pending";
 
-  if (s === "paid") return "This invitation has already been paid for and can no longer be modified.";
-  if (s === "gifted") return "This invitation has been gifted/activated and can no longer be modified.";
-  if (s === "refunded") return "This invitation has been refunded and can no longer be modified.";
-  if (s === "cancelled") return "This invitation has been cancelled and can no longer be modified.";
+  if (s === "paid") {
+    return msiPeopleT_(
+      "people.edit.lock_paid",
+      "This invitation has already been paid for and can no longer be modified."
+    );
+  }
 
-  return "This invitation can no longer be modified.";
+  if (s === "gifted") {
+    return msiPeopleT_(
+      "people.edit.lock_gifted",
+      "This invitation has been gifted/activated and can no longer be modified."
+    );
+  }
+
+  if (s === "refunded") {
+    return msiPeopleT_(
+      "people.edit.lock_refunded",
+      "This invitation has been refunded and can no longer be modified."
+    );
+  }
+
+  if (s === "cancelled") {
+    return msiPeopleT_(
+      "people.edit.lock_cancelled",
+      "This invitation has been cancelled and can no longer be modified."
+    );
+  }
+
+  return msiPeopleT_(
+    "people.edit.lock_generic",
+    "This invitation can no longer be modified."
+  );
 }
 
 
@@ -1940,31 +2361,63 @@ async function getIdTokenSafe() {
   }
 }
 
+async function getAppCheckTokenSafe_() {
+  try {
+    if (!appCheck) return "";
+
+    const result = await getAppCheckToken(appCheck, false);
+    return result?.token || "";
+  } catch (err) {
+    console.warn("[AppCheck] token unavailable:", err?.message || err);
+    return "";
+  }
+}
+
+
 async function getTicketForEdit(ticketId) {
   const base = getFnBase();
 
   // Wait for Firebase Auth to restore session (prevents false "Not signed in")
   const user = await requireAuthOrRedirectForEdit();
 
-
   const idToken = await user.getIdToken();
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
 
   return await postJsonVerbose(
     `${base}/getTicketForEdit`,
     { ticketId },
-    { Authorization: `Bearer ${idToken}` }
+    {
+      Authorization: `Bearer ${idToken}`,
+      "X-Firebase-AppCheck": appCheckToken,
+    }
   );
 }
 
 async function updateTicketFromEditor(ticketId, payload) {
   const base = getFnBase();
+
   const idToken = await getIdTokenSafe();
-  if (!idToken) throw new Error("Not signed in.");
+  if (!idToken) throw new Error(
+    msiPeopleT_("people.errors.not_signed_in", "Not signed in.")
+  );
+
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
 
   return await postJsonVerbose(
     `${base}/updateTicketFromEditor`,
     { ticketId, payload },
-    { Authorization: `Bearer ${idToken}` }
+    {
+      Authorization: `Bearer ${idToken}`,
+      "X-Firebase-AppCheck": appCheckToken,
+    }
   );
 }
 
@@ -1972,14 +2425,24 @@ async function deleteTicketFromEditor(ticketId) {
   const base = getFnBase();
 
   const user = auth?.currentUser || (typeof waitForAuthUser === "function" ? await waitForAuthUser() : null);
-  if (!user) throw new Error("Not signed in.");
+  if (!user) throw new Error(
+    msiPeopleT_("people.errors.not_signed_in", "Not signed in.")
+  );
 
   const idToken = await user.getIdToken();
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
 
   return await postJsonVerbose(
     `${base}/deleteTicket`,
     { ticketId },
-    { Authorization: `Bearer ${idToken}` }
+    {
+      Authorization: `Bearer ${idToken}`,
+      "X-Firebase-AppCheck": appCheckToken,
+    }
   );
 }
 
@@ -1996,7 +2459,12 @@ async function requireAuthOrRedirectForEdit() {
 
   console.warn("[EDIT] Not signed in -> redirecting to login:", loginUrl);
   window.location.assign(loginUrl);
-  throw new Error("Not signed in (redirected to login).");
+  throw new Error(
+    msiPeopleT_(
+      "people.errors.not_signed_in",
+      "Not signed in."
+    )
+  );
 }
 
 
@@ -2041,7 +2509,12 @@ function ensureEditBackButtonUrl(editTicketId) {
       console.log("[EDIT] back →", url);
 
       if (!url || url.includes("${")) {
-        alert("Back link is not ready (invalid URL). Please reload.");
+        alert(
+          msiPeopleT_(
+            "people.validation.back_link_not_ready",
+            "Back link is not ready (invalid URL). Please reload."
+          )
+        );
         return;
       }
 
@@ -2063,7 +2536,12 @@ if (typeof window.validateGuestList !== "function" && typeof validateGuestList !
 
     const count = Number((sel?.value || "").trim());
     if (!Number.isFinite(count) || count <= 0) {
-      alert("Please select the number of guests.");
+      alert(
+        msiPeopleT_(
+          "people.validation.select_guest_count",
+          "Please select the number of guests."
+        )
+      );
       sel?.focus?.();
       return false;
     }
@@ -2072,7 +2550,13 @@ if (typeof window.validateGuestList !== "function" && typeof validateGuestList !
 
     // must be exactly the count (prevents bypass if list wasn't generated properly)
     if (inputs.length !== count) {
-      alert(`Please generate exactly ${count} guest fields.`);
+      alert(
+        msiPeopleT_(
+          "people.validation.generate_guest_fields",
+          "Please generate exactly {{count}} guest fields.",
+          { count }
+        )
+      );
       return false;
     }
 
@@ -2080,7 +2564,13 @@ if (typeof window.validateGuestList !== "function" && typeof validateGuestList !
     for (let i = 0; i < count; i++) {
       const v = (inputs[i]?.value || "").trim();
       if (!v) {
-        alert(`Guest ${i + 1} name is required.`);
+        alert(
+          msiPeopleT_(
+            "people.validation.guest_name_required",
+            "Guest {{number}} name is required.",
+            { number: i + 1 }
+          )
+        );
         inputs[i]?.focus?.();
         return false;
       }
@@ -2263,9 +2753,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     section2.classList.remove("d-none");
     section2.style.removeProperty?.("display");
     section2.querySelectorAll("*").forEach(el => {
+      if (isInsideMsiRemovedOptionalEvent_(el)) return;
+
       el.classList?.remove("d-none");
       el.style?.removeProperty?.("display");
     });
+
+    forceKeepMsiRemovedOptionalEventsHidden_();
 
     // Hide/disable the radios block
     upload?.classList.add("d-none");
@@ -2340,7 +2834,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Helper (local): best-effort fetch ticket in edit mode
   async function fetchTicketForEdit(ticketId) {
-    if (!ticketId) throw new Error("Missing ticketId.");
+    if (!ticketId) {
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.ticket_id_missing",
+          "The ticket ID is missing."
+        )
+      );
+    }
 
     // 1) Prefer your dedicated helper if it exists
     if (typeof getTicketForEdit === "function") {
@@ -2349,14 +2850,26 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     // 2) Fallback to existing infra: getFnBase + postJsonVerbose + getIdTokenSafe
     if (typeof getFnBase !== "function" || typeof postJsonVerbose !== "function") {
-      throw new Error("Missing getTicketForEdit (or getFnBase/postJsonVerbose).");
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.editor_unavailable",
+          "The invitation editor could not be initialized."
+        )
+      );
     }
     if (typeof getIdTokenSafe !== "function") {
-      throw new Error("Missing getIdTokenSafe().");
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.editor_unavailable",
+          "The invitation editor could not be initialized."
+        )
+      );
     }
 
     const idToken = await getIdTokenSafe();
-    if (!idToken) throw new Error("Not signed in.");
+    if (!idToken) throw new Error(
+      msiPeopleT_("people.errors.not_signed_in", "Not signed in.")
+    );
 
     const base = getFnBase();
 
@@ -2509,7 +3022,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (isEditMode && editTicketId) {
     // Show spinner BEFORE first await (correct place)
     if (typeof showEditLoading === "function") {
-      showEditLoading("Loading your ticket and preparing the editor…");
+      showEditLoading(
+        msiPeopleT_(
+          "people.edit.loading_editor",
+          "Loading your ticket and preparing the editor…"
+        )
+      );
     }
 
     try {
@@ -2523,11 +3041,16 @@ document.addEventListener("DOMContentLoaded", async () => {
         : resp;
 
       if (!ticket || typeof ticket !== "object") {
-        throw new Error("Ticket payload missing or invalid.");
+        throw new Error(
+          msiPeopleT_(
+            "people.errors.ticket_payload_invalid",
+            "Ticket payload missing or invalid."
+          )
+        );
       }
-       
-   //
-   //This makes the edit page fail closed for already-paid tickets.
+
+      //
+      //This makes the edit page fail closed for already-paid tickets.
       if (isTicketLockedForHostEdit_(ticket)) {
         const msg = getTicketEditLockReason_(ticket);
 
@@ -2545,8 +3068,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         return;
       }
 
-     //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-     
+      //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
       const access = (ticket.access && typeof ticket.access === "object") ? ticket.access : {};
       const form = (ticket.form && typeof ticket.form === "object") ? ticket.form : {};
 
@@ -2599,15 +3122,15 @@ document.addEventListener("DOMContentLoaded", async () => {
       }
 
       try {
-      if (typeof forceUsrUploadUiForEdit_ === "function") {
-        forceUsrUploadUiForEdit_();
+        if (typeof forceUsrUploadUiForEdit_ === "function") {
+          forceUsrUploadUiForEdit_();
+        }
+        if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
+          scheduleUsrUploadUiRestoreForEdit_();
+        }
+      } catch (e) {
+        console.warn("[EDIT-UPLOAD] restore after image-mode import failed:", e);
       }
-      if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
-        scheduleUsrUploadUiRestoreForEdit_();
-      }
-    } catch (e) {
-      console.warn("[EDIT-UPLOAD] restore after image-mode import failed:", e);
-    }
 
       // Capture form snapshot for hydration after Phase-2 is forced (clone to avoid accidental mutation)
       editTicketForm = { ...form };
@@ -2616,7 +3139,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     } catch (e) {
       console.error("[EDIT] failed to load ticket:", editTicketId, e);
       editTicketForm = null;
-      alert(`Failed to load ticket for editing: ${e?.message || e}`);
+      alert(
+        msiPeopleT_(
+          "people.edit.load_failed",
+          "Failed to load ticket for editing:\n{{error}}",
+          { error: e?.message || e }
+        )
+      );
     } finally {
       // Always hide spinner, success or failure
       if (typeof hideEditLoading === "function") {
@@ -2661,7 +3190,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-    // ✅ RIGHT PLACE: activate editor UI on load
+  // ✅ RIGHT PLACE: activate editor UI on load
   // ✅ Activate editor UI on load (ONLY after edit ticket is loaded + hydrated)
   if (isEditMode && editTicketId && editTicketForm) {
     try {
@@ -2692,8 +3221,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   }
 
-  
-    
+
+
   ////::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 
@@ -2719,8 +3248,10 @@ document.addEventListener("DOMContentLoaded", async () => {
       console.error("[EDIT] Missing ticket id in edit mode. URL=", location.href);
 
       alert(
-        "Edit mode link is missing the ticket id.\n\n" +
-        "Please reopen the invitation and click Modify again."
+        msiPeopleT_(
+          "people.edit.missing_ticket_link",
+          "Edit mode link is missing the ticket id.\n\nPlease reopen the invitation and click Modify again."
+        )
       );
 
       // Optional: if invite.js sent ?return=/invite/... go back there
@@ -2761,11 +3292,24 @@ document.addEventListener("DOMContentLoaded", async () => {
 
         // Left side
         const left = document.createElement("div");
+        const editModeLabel = escapeMsiHtml_(
+          msiPeopleT_("people.edit.mode", "EDIT MODE")
+        );
+        const ticketLabel = escapeMsiHtml_(
+          msiPeopleT_("people.edit.ticket_label", "Ticket")
+        );
+        const editHelp = escapeMsiHtml_(
+          msiPeopleT_(
+            "people.edit.banner_help",
+            "Save Draft stores changes. Publish Invitation makes them live for guests and enables RSVP."
+          )
+        );
+
         left.innerHTML = `
-        <strong>EDIT MODE</strong> — Ticket:
-        <span style="font-family: monospace;">${tid}</span>
+        <strong>${editModeLabel}</strong> — ${ticketLabel}:
+        <span style="font-family: monospace;">${escapeMsiHtml_(tid)}</span>
         <div style="font-size: 0.9em; opacity: 0.9;">
-          Save Draft stores changes. Publish Invitation makes them live for guests and enables RSVP.
+          ${editHelp}
         </div>
       `;
 
@@ -2778,7 +3322,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         backBtn.id = "msiEditBackBtn";
         backBtn.type = "button";
         backBtn.className = "btn btn-outline-secondary";
-        backBtn.textContent = "Back to invitation";
+        backBtn.textContent = msiPeopleT_(
+          "people.edit.back_to_invitation",
+          "Back to invitation"
+        );
         backBtn.dataset.viewerUrl = viewerUrl;
 
         // Delete button (EDIT MODE ONLY)
@@ -2786,7 +3333,10 @@ document.addEventListener("DOMContentLoaded", async () => {
         delBtn.id = "msiEditDeleteBtn";
         delBtn.type = "button";
         delBtn.className = "btn btn-danger";
-        delBtn.textContent = "Delete invitation";
+        delBtn.textContent = msiPeopleT_(
+          "people.edit.delete_invitation",
+          "Delete invitation"
+        );
         delBtn.dataset.ticketId = tid;
 
         right.appendChild(backBtn);
@@ -2821,32 +3371,58 @@ document.addEventListener("DOMContentLoaded", async () => {
 
           const ticketIdToDelete = (delBtn.dataset.ticketId || "").trim();
           if (!ticketIdToDelete) {
-            alert("Missing ticket id; cannot delete.");
+            alert(
+              msiPeopleT_(
+                "people.edit.missing_ticket_delete",
+                "Missing ticket id; cannot delete."
+              )
+            );
             return;
           }
 
           const ok1 = confirm(
-            "Delete this invitation?\n\n" +
-            "This will withdraw the invitation and disable RSVP for all guests."
+            msiPeopleT_(
+              "people.edit.delete_confirm",
+              "Delete this invitation?\n\nThis will withdraw the invitation and disable RSVP for all guests."
+            )
           );
           if (!ok1) return;
 
-          const ok2 = confirm("Final confirmation: this action cannot be undone. Continue?");
+          const ok2 = confirm(
+            msiPeopleT_(
+              "people.edit.delete_final_confirm",
+              "Final confirmation: this action cannot be undone. Continue?"
+            )
+          );
           if (!ok2) return;
 
           delBtn.disabled = true;
           const old = delBtn.textContent;
-          delBtn.textContent = "Deleting…";
+          delBtn.textContent = msiPeopleT_(
+            "people.edit.deleting",
+            "Deleting…"
+          );
 
           try {
             await deleteTicketFromEditor(ticketIdToDelete);
-            alert("Invitation deleted (withdrawn).");
+            alert(
+              msiPeopleT_(
+                "people.edit.deleted",
+                "Invitation deleted (withdrawn)."
+              )
+            );
 
             // Redirect to viewer so the host sees the withdrawn message
             window.location.assign(`${viewerBase}?ticket=${encodeURIComponent(ticketIdToDelete)}`);
           } catch (e) {
             console.error("[EDIT] delete failed:", e);
-            alert(`Delete failed:\n${e?.message || e}`);
+            alert(
+              msiPeopleT_(
+                "people.edit.delete_failed",
+                "Delete failed:\n{{error}}",
+                { error: e?.message || e }
+              )
+            );
             delBtn.disabled = false;
             delBtn.textContent = old;
           }
@@ -2885,17 +3461,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     if (isEditMode && editTicketId) {
-    try {
-      if (typeof forceUsrUploadUiForEdit_ === "function") {
-        forceUsrUploadUiForEdit_();
+      try {
+        if (typeof forceUsrUploadUiForEdit_ === "function") {
+          forceUsrUploadUiForEdit_();
+        }
+        if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
+          scheduleUsrUploadUiRestoreForEdit_();
+        }
+      } catch (e) {
+        console.warn("[EDIT-UPLOAD] final post-phase2 restore failed:", e);
       }
-      if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
-        scheduleUsrUploadUiRestoreForEdit_();
-      }
-    } catch (e) {
-      console.warn("[EDIT-UPLOAD] final post-phase2 restore failed:", e);
     }
-  }
 
   }, 0);
 });
@@ -2991,10 +3567,14 @@ function enforcePhase2() {
   section2.querySelectorAll("*").forEach(el => {
     if (el.id === "buttonSpinnerWed") return;                    // keep spinner hidden
     if (guestBlock && (el === guestBlock || guestBlock.contains(el))) return; // guest block handled later
+    if (isInsideMsiRemovedOptionalEvent_(el)) return;             // keep removed Event 2 / Event 3 hidden
+
     el.classList?.remove("visually-hidden", "collapse", "collapsed");
     el.style?.removeProperty?.("display");
     el.removeAttribute?.("hidden");
   });
+
+  forceKeepMsiRemovedOptionalEventsHidden_();
 
   // 3) Unlock entire form for Phase-2, except the image radios
   //    (this should enable *everything*, then re-disable the image YES/NO radios)
@@ -3035,7 +3615,7 @@ function enforcePhase2() {
 
   // 8) Keep submit UI idle after Phase-2 setup
   setSubmitBusy?.(false);
-
+  forceKeepMsiRemovedOptionalEventsHidden_();
 
 
   console.log("[MSI] Phase-2 enforced (mode:", currentImageMode?.(), ").");
@@ -3148,7 +3728,9 @@ function getOrCreateUploadProgressUI() {
     ui.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;">
         <progress id="msiUploadProgress" max="100" value="0" style="width:220px;"></progress>
-        <span id="msiUploadLabel" style="font:12px system-ui;">Waiting for file…</span>
+        <span id="msiUploadLabel" style="font:12px system-ui;">${escapeMsiHtml_(
+      msiPeopleT_("people.upload.waiting_for_file", "Waiting for file…")
+    )}</span>
       </div>
     `;
     // host.appendChild(ui);
@@ -3173,7 +3755,14 @@ async function loadTemplateMap(categoryKey, typeKey, groupKey) {
   if (__templateMaps.has(cacheKey)) return __templateMaps.get(cacheKey);
 
   const res = await fetch("/databases/TemplateMap-All.json", { cache: "no-store" });
-  if (!res.ok) throw new Error("Failed to load /databases/TemplateMap-All.json");
+  if (!res.ok) {
+    throw new Error(
+      msiPeopleT_(
+        "people.errors.template_map_load_failed",
+        "Failed to load the template map."
+      )
+    );
+  }
 
   const all = await res.json();
   const rows = all?.[categoryKey]?.[typeKey]?.[groupKey] || [];
@@ -3267,15 +3856,44 @@ async function resolveTemplateForMerge(typeKey, group = "mis") {
   let row, htmlFile;
   if (sel.img) {
     row = map.byImage.get(sel.img.toLowerCase());
-    if (!row) throw new Error(`Template image not found in map: ${sel.img}`);
+    if (!row) {
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.template_image_not_found",
+          "Template image was not found in the template map: {{image}}",
+          { image: sel.img }
+        )
+      );
+    }
     htmlFile = (row["Template-html"] || "").trim();
-    if (!htmlFile) throw new Error(`No Template-html for image: ${sel.img}`);
+    if (!htmlFile) {
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.template_html_missing",
+          "No template HTML was found for image: {{image}}",
+          { image: sel.img }
+        )
+      );
+    }
   } else if (sel.html) {
     row = map.byHtml.get(sel.html.toLowerCase());
-    if (!row) throw new Error(`Template html not found in map: ${sel.html}`);
+    if (!row) {
+      throw new Error(
+        msiPeopleT_(
+          "people.errors.template_html_not_found",
+          "Template HTML was not found in the template map: {{html}}",
+          { html: sel.html }
+        )
+      );
+    }
     htmlFile = sel.html.trim();
   } else {
-    throw new Error("No template image/html selected. Please choose a template.");
+    throw new Error(
+      msiPeopleT_(
+        "people.errors.template_not_selected",
+        "No template image or HTML is selected. Please choose a template."
+      )
+    );
   }
 
   const templateId = htmlFile.replace(/\.html$/i, "");
@@ -3344,8 +3962,17 @@ function isIOS() {
   return /iP(ad|hone|od)/i.test(navigator.userAgent);
 }
 
+//This keeps backward compatibility with the existing HTML onclick="hideEventBlock(...)", 
+// but makes the button use your stable remover.
+window.hideEventBlock = function (...args) {
+  if (typeof window.msiHideEventBlockStable === "function") {
+    return window.msiHideEventBlockStable(...args);
+  }
 
-window.hideEventBlock = hideEventBlock;
+  return hideEventBlock?.(...args);
+};
+//::::::::::::::::::::::::::::::::::::::::::::::::
+
 window.addNextEventRow = addNextEventRow;
 window.removeEventRow = removeEventRow;
 window.msiUser = auth.currentUser || null;
@@ -3385,9 +4012,26 @@ window.msiHideEventBlockStable = function (eventNumber, suffix = "Wed") {
 
   clearMsiEventBlockValues_(block);
 
-  // Do not add d-none here; existing add-event logic may rely on style.display.
+  // Mark this optional event as deliberately removed.
+  // This must survive submit-time synchronization.
   block.style.display = "none";
+  block.classList.add("msi-event-manually-hidden");
   block.dataset.msiHiddenEvent = "1";
+  block.setAttribute("aria-hidden", "true");
+  setMsiEventBlockControlsDisabled_(block, true);
+
+  // Re-enable Add Event button after removing Event 2 or Event 3.
+  const addBtn = document.getElementById("addEventBtn");
+  if (addBtn) {
+    addBtn.disabled = false;
+    addBtn.removeAttribute("disabled");
+    addBtn.textContent = msiPeopleT_(
+      "people.actions.add_event",
+      "➕ Add Another Event"
+    );
+    addBtn.style.pointerEvents = "auto";
+    addBtn.style.opacity = "1";
+  }
 
   return false;
 };
@@ -3592,7 +4236,12 @@ we rebuild it with buildIdempotencyKey().
 async function submitTicketOnce(payload) {
   // Consent is checked in the caller — this function just performs the submit
   if (!payload || !payload.templateId) {
-    throw new Error("Missing templateId in payload.");
+    throw new Error(
+      msiPeopleT_(
+        "people.errors.template_id_missing",
+        "The selected template ID is missing."
+      )
+    );
   }
 
   // Stable idempotency key per session, but ensure it is long enough
@@ -3604,13 +4253,11 @@ async function submitTicketOnce(payload) {
     sessionStorage.setItem("idempKey", idempKey);
   }
 
-  // Optional auth for CF
-  let idToken = null;
-  try {
-    idToken = await window.msiUser?.getIdToken?.();
-  } catch {
-    // non-fatal; we just call without Authorization header
+  const user = auth.currentUser;
+  if (!user?.uid || user.uid !== payload.uid) {
+    throw new Error(msiPeopleT_("people.errors.not_signed_in", "Not signed in."));
   }
+  const idToken = await user.getIdToken();
 
   const base = getFnBase();
 
@@ -3620,20 +4267,34 @@ async function submitTicketOnce(payload) {
     payload, // your existing form data object
   };
 
-  const headers = idToken ? { Authorization: `Bearer ${idToken}` } : {};
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
+
+  const headers = {
+    ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    "X-Firebase-AppCheck": appCheckToken,
+  };
 
   const data = await postJsonVerbose(
-  `${base}/submitTicketIdempotentV2`,
-  body,
-  headers
+    `${base}/submitTicketIdempotentV2`,
+    body,
+    headers
   );
 
   if (!data || (!data.ticketId && !data.duplicateOf)) {
-  throw new Error("Server did not return ticketId/duplicateOf.");
-}
-
-return data; // { created: boolean, ticketId?:..., duplicateOf?:... }
+    throw new Error(
+      msiPeopleT_(
+        "people.errors.server_ticket_id_missing",
+        "The server did not return a ticket ID."
+      )
+    );
   }
+
+  return data; // { created: boolean, ticketId?:..., duplicateOf?:... }
+}
 
 
 /* ======================================================
@@ -3653,6 +4314,16 @@ function safeShowSummaryModal(summaryHTML) {
     return false;
   }
   bodyEl.innerHTML = summaryHTML;
+
+  const publishBtn = document.getElementById("publishInvitationBtn");
+  if (publishBtn && !window.__msiSubmitFinalized) {
+    const publishLabel = msiPeopleT_(
+      "people.actions.publish_invitation",
+      "Publish Invitation"
+    );
+    publishBtn.dataset.originalLabel = publishLabel;
+    publishBtn.textContent = publishLabel;
+  }
 
   const ModalCtor = window.bootstrap?.Modal;
   if (!ModalCtor) {
@@ -3884,7 +4555,12 @@ window.validateGuestList = window.validateGuestList || function validateGuestLis
 
   const count = Number((sel?.value || "").trim());
   if (!Number.isFinite(count) || count <= 0) {
-    alert("Please select the number of guests.");
+    alert(
+      msiPeopleT_(
+        "people.validation.select_guest_count",
+        "Please select the number of guests."
+      )
+    );
     sel?.focus?.();
     return false;
   }
@@ -3895,14 +4571,26 @@ window.validateGuestList = window.validateGuestList || function validateGuestLis
   ).filter(el => el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"));
 
   if (inputs.length !== count) {
-    alert(`Please generate exactly ${count} guest fields.`);
+    alert(
+      msiPeopleT_(
+        "people.validation.generate_guest_fields",
+        "Please generate exactly {{count}} guest fields.",
+        { count }
+      )
+    );
     return false;
   }
 
   for (let i = 0; i < count; i++) {
     const v = (inputs[i]?.value || "").trim();
     if (!v) {
-      alert(`Guest ${i + 1} name is required.`);
+      alert(
+        msiPeopleT_(
+          "people.validation.guest_name_required",
+          "Guest {{number}} name is required.",
+          { number: i + 1 }
+        )
+      );
       inputs[i]?.focus?.();
       return false;
     }
@@ -3939,96 +4627,105 @@ function getMsiActiveInvitationValidationKey_() {
 function validateMsiInvitationMainFields_() {
   const key = getMsiActiveInvitationValidationKey_();
 
+  const required = (ids, fieldKey, fieldFallback) => ({
+    ids,
+    label: msiPeopleRequired_(fieldKey, fieldFallback)
+  });
+
   const requiredByType = {
     wedding: [
-      { ids: ["BrideNm"], label: "Bride name is required" },
-      { ids: ["BridegrmNm"], label: "Groom name is required" },
-      { ids: ["weddingStry"], label: "Wedding invitation statement is required" }
+      required(["BrideNm"], "people.private.wedding.bride_placeholder", "Bride Name"),
+      required(["BridegrmNm"], "people.private.wedding.groom_placeholder", "Bridegroom Name"),
+      required(["weddingStry"], "people.validation.invitation_statement", "Invitation statement")
     ],
 
     birthday: [
-      { ids: ["BdayNm"], label: "Birthday name is required" },
-      { ids: ["bdaycmnt"], label: "Birthday comment is required" }
+      required(["BdayNm"], "people.private.birthday.name_placeholder", "Celebrant Name"),
+      required(["bdaycmnt"], "people.summary.message", "Message")
     ],
 
     privateparty: [
-      { ids: ["PrivatePartyNm"], label: "Private Party name is required" },
-      { ids: ["privatepartycmnt"], label: "Private Party note is required" }
+      required(["PrivatePartyNm"], "people.private.private_party.name_placeholder", "Private Party Name"),
+      required(["privatepartycmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     clubparty: [
-      { ids: ["ClubPartyNm"], label: "Club Party name is required" },
-      { ids: ["clubpartycmnt"], label: "Club Party note is required" }
+      required(["ClubPartyNm"], "people.private.club_party.name_placeholder", "Club Party Name"),
+      required(["clubpartycmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     privateanniversary: [
-      { ids: ["PrivateAnniversaryNm"], label: "Anniversary name is required" },
-      { ids: ["privateanniversarycmnt"], label: "Anniversary note is required" }
+      required(["PrivateAnniversaryNm"], "people.private.anniversary.name_placeholder", "Anniversary Name"),
+      required(["privateanniversarycmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     christian: [
-      { ids: ["ChristianNm"], label: "Christian invitation name is required" },
-      { ids: ["christiancmnt"], label: "Christian invitation note is required" }
+      required(["ChristianNm"], "people.private.christian.name_placeholder", "Christian Invitation Name"),
+      required(["christiancmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     muslim: [
-      { ids: ["MuslimNm"], label: "Muslim invitation name is required" },
-      { ids: ["muslimcmnt"], label: "Muslim invitation note is required" }
+      required(["MuslimNm"], "people.private.muslim.name_placeholder", "Muslim Invitation Name"),
+      required(["muslimcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     jewish: [
-      { ids: ["JewishNm"], label: "Jewish invitation name is required" },
-      { ids: ["jewishcmnt"], label: "Jewish invitation note is required" }
+      required(["JewishNm"], "people.private.jewish.name_placeholder", "Jewish Invitation Name"),
+      required(["jewishcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     buddhist: [
-      { ids: ["BuddhistNm"], label: "Buddhist invitation name is required" },
-      { ids: ["buddhistcmnt"], label: "Buddhist invitation note is required" }
+      required(["BuddhistNm"], "people.private.buddhist.name_placeholder", "Buddhist Invitation Name"),
+      required(["buddhistcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     graduation: [
-      { ids: ["GraduationNm"], label: "Graduation name is required" },
-      { ids: ["graduationcmnt"], label: "Graduation note is required" }
+      required(["GraduationNm"], "people.private.graduation.name_placeholder", "Graduation Name"),
+      required(["graduationcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     funeral: [
-      { ids: ["FuneralNm"], label: "Funeral / Memorial name is required" },
-      { ids: ["funeralcmnt"], label: "Funeral / Memorial note is required" }
+      required(["FuneralNm"], "people.private.funeral.name_placeholder", "Funeral-Memorial Name"),
+      required(["funeralcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     others: [
-      { ids: ["otherInvitationLabel"], label: "Other invitation type / title is required" }
+      required(
+        ["otherInvitationLabel"],
+        "people.validation.other_invitation_title",
+        "Other invitation type / title"
+      )
       // otherInvitationDescription stays optional.
     ],
 
     event: [
-      { ids: ["EvntNm"], label: "Event name is required" },
-      { ids: ["evntcmnt"], label: "Event note (not comment) is required" }
+      required(["EvntNm"], "people.corporate.event.name_placeholder", "Event Name"),
+      required(["evntcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     convention: [
-      { ids: ["ConventionNm"], label: "Convention name is required" },
-      { ids: ["conventioncmnt"], label: "Convention note is required" }
+      required(["ConventionNm"], "people.corporate.convention.name_placeholder", "Convention Name"),
+      required(["conventioncmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     inauguration: [
-      { ids: ["InaugurationNm"], label: "Inauguration name is required" },
-      { ids: ["inaugurationcmnt"], label: "Inauguration note is required" }
+      required(["InaugurationNm"], "people.corporate.inauguration.name_placeholder", "Inauguration Name"),
+      required(["inaugurationcmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     corporateanniversary: [
-      { ids: ["CorporateAnniversaryNm"], label: "Corporate Anniversary name is required" },
-      { ids: ["corporateanniversarycmnt"], label: "Corporate Anniversary note is required" }
+      required(["CorporateAnniversaryNm"], "people.corporate.anniversary.name_placeholder", "Anniversary Name"),
+      required(["corporateanniversarycmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     yearendparty: [
-      { ids: ["YearEndPartyNm"], label: "Year End Party name is required" },
-      { ids: ["yearendpartycmnt"], label: "Year End Party note is required" }
+      required(["YearEndPartyNm"], "people.corporate.year_end_party.name_placeholder", "Year End Party Name"),
+      required(["yearendpartycmnt"], "people.validation.invitation_note", "Invitation note")
     ],
 
     seminar: [
-      { ids: ["SeminarNm"], label: "Seminar name is required" },
-      { ids: ["seminarcmnt"], label: "Seminar note is required" }
+      required(["SeminarNm"], "people.corporate.seminar.name_placeholder", "Seminar Name"),
+      required(["seminarcmnt"], "people.validation.invitation_note", "Invitation note")
     ]
   };
 
@@ -4052,7 +4749,7 @@ function validateMsiInvitationMainFields_() {
   }
 
   return missing;
-}   
+}
 
 // Send button handler — build summary + open modal ONLY
 const sendBtn =
@@ -4060,9 +4757,11 @@ const sendBtn =
   document.getElementById("submitWed") ||
   document.getElementById("submitWedBtn");
 
-sendBtn?.addEventListener("click", (e) => {
+sendBtn?.addEventListener("click", async (e) => {
   e.preventDefault();
   e.stopPropagation();
+
+  if (!await requireInvitationUser()) return;
 
   syncMsiOptionalEventBlocksBeforeRead_();
 
@@ -4080,7 +4779,7 @@ sendBtn?.addEventListener("click", (e) => {
       },
       { capture: true, once: true }
     );
-  } catch {}
+  } catch { }
 
   setSubmitBusy(true);
   const done = () => setSubmitBusy(false);
@@ -4109,7 +4808,12 @@ sendBtn?.addEventListener("click", (e) => {
     const guestCount = (formElements.numDropdownWed?.value || "").trim();
 
     if (inviteYes && (!guestCount || guestCount === "0")) {
-      missing.push("Please select the number of guests.");
+      missing.push(
+        msiPeopleT_(
+          "people.validation.select_guest_count",
+          "Please select the number of guests."
+        )
+      );
     }
 
     const templateFieldId =
@@ -4122,12 +4826,22 @@ sendBtn?.addEventListener("click", (e) => {
 
     if (!templateVal) {
       if (templateFieldId) highlightField?.(templateFieldId);
-      missing.push("Template");
+      missing.push(
+        msiPeopleRequired_(
+          "people.summary.selected_template",
+          "Selected Template"
+        )
+      );
     }
 
     if (!formElements.tncCheckbox?.checked) {
       highlightField?.("tncCheckbox");
-      missing.push("Terms and Conditions must be accepted");
+      missing.push(
+        msiPeopleT_(
+          "people.terms.required",
+          "You must agree before submitting."
+        )
+      );
     }
 
     const eventMissing = validateMsiOpenEventFields_();
@@ -4177,7 +4891,12 @@ sendBtn?.addEventListener("click", (e) => {
       fileUploadVisible;
 
     if (isUsrEdit && !existingUsrImageUrl && !hasNewUpload) {
-      missing.push("User image upload is required for this user-image invitation.");
+      missing.push(
+        msiPeopleT_(
+          "people.validation.user_image_required",
+          "User image upload is required for this user-image invitation."
+        )
+      );
     } else {
       validateImageUpload?.(fileInputEl, wantsUpload && !existingUsrImageUrl, missing);
     }
@@ -4191,7 +4910,13 @@ sendBtn?.addEventListener("click", (e) => {
     ];
 
     if (uniqueMissing.length) {
-      alert("⚠️ Please complete the following before submitting:\n\n" + uniqueMissing.join("\n"));
+      alert(
+        msiPeopleT_(
+          "people.validation.complete_before_submit",
+          "⚠️ Please complete the following before submitting:\n\n{{items}}",
+          { items: uniqueMissing.join("\n") }
+        )
+      );
       done();
       return;
     }
@@ -4207,8 +4932,10 @@ sendBtn?.addEventListener("click", (e) => {
       "unknown"
     ).toLowerCase();
 
-    const readableType =
+    const technicalTypeFallback =
       submissionType.charAt(0).toUpperCase() + submissionType.slice(1);
+
+    const readableType = getSelectedInvitationTypeLabel_(technicalTypeFallback);
 
     const imgMode = currentImageMode?.();
 
@@ -4220,65 +4947,79 @@ sendBtn?.addEventListener("click", (e) => {
         ? formElements.fileInput.files[0].name
         : null;
 
+    const noneText = msiPeopleT_("people.summary.none", "(none)");
+    const notSelectedText = msiPeopleT_("people.summary.not_selected", "(not selected)");
+    const yesText = msiPeopleT_("people.common.yes", "Yes");
+    const noText = msiPeopleT_("people.common.no", "No");
+    const digitalOnlyText = msiPeopleT_("people.summary.digital_only", "No — digital only");
+
+    const label = (key, fallback) => escapeMsiHtml_(msiPeopleT_(key, fallback));
+    const value = (raw, fallback = noneText) => escapeMsiHtml_(String(raw || "").trim() || fallback);
+
     const birthdayBlock = (ctxType === "birthday") ? `
-      <li><strong>Celebrant:</strong> ${document.getElementById("BdayNm")?.value?.trim() || "(none)"}</li>
-      <li><strong>Message:</strong> ${document.getElementById("bdaycmnt")?.value?.trim() || "(none)"}</li>
+      <li><strong>${label("people.private.birthday.name_placeholder", "Celebrant Name")}:</strong> ${value(document.getElementById("BdayNm")?.value)}</li>
+      <li><strong>${label("people.summary.message", "Message")}:</strong> ${value(document.getElementById("bdaycmnt")?.value)}</li>
     ` : "";
 
     const eventBlock = (ctxType === "event") ? `
-      <li><strong>Event Name:</strong> ${document.getElementById("EvntNm")?.value?.trim() || "(none)"}</li>
-      <li><strong>Event Comment:</strong> ${document.getElementById("evntcmnt")?.value?.trim() || "(none)"}</li>
-      <li><strong>With livestream:</strong> ${hasLivestream ? "Yes" : "No"}</li>
+      <li><strong>${label("people.corporate.event.name_placeholder", "Event Name")}:</strong> ${value(document.getElementById("EvntNm")?.value)}</li>
+      <li><strong>${label("people.summary.event_comment", "Event Comment")}:</strong> ${value(document.getElementById("evntcmnt")?.value)}</li>
+      <li><strong>${label("people.livestream.label", "With livestream")}:</strong> ${escapeMsiHtml_(hasLivestream ? yesText : noText)}</li>
     ` : "";
 
     const conventionBlock = (ctxType === "convention") ? `
-      <li><strong>Convention Name:</strong> ${document.getElementById("ConventionNm")?.value?.trim() || "(none)"}</li>
-      <li><strong>Convention Note:</strong> ${document.getElementById("conventioncmnt")?.value?.trim() || "(none)"}</li>
-      <li><strong>Livestream:</strong> ${hasLivestream ? "Yes" : "No"}</li>
+      <li><strong>${label("people.corporate.convention.name_placeholder", "Convention Name")}:</strong> ${value(document.getElementById("ConventionNm")?.value)}</li>
+      <li><strong>${label("people.summary.convention_note", "Convention Note")}:</strong> ${value(document.getElementById("conventioncmnt")?.value)}</li>
+      <li><strong>${label("people.livestream.label", "Livestream")}:</strong> ${escapeMsiHtml_(hasLivestream ? yesText : noText)}</li>
     ` : "";
 
     const inaugurationBlock = (ctxType === "inauguration") ? `
-      <li><strong>Inauguration Name:</strong> ${document.getElementById("InaugurationNm")?.value?.trim() || "(none)"}</li>
-      <li><strong>Inauguration Note:</strong> ${document.getElementById("inaugurationcmnt")?.value?.trim() || "(none)"}</li>
-      <li><strong>Livestream:</strong> ${hasLivestream ? "Yes" : "No"}</li>
+      <li><strong>${label("people.corporate.inauguration.name_placeholder", "Inauguration Name")}:</strong> ${value(document.getElementById("InaugurationNm")?.value)}</li>
+      <li><strong>${label("people.summary.inauguration_note", "Inauguration Note")}:</strong> ${value(document.getElementById("inaugurationcmnt")?.value)}</li>
+      <li><strong>${label("people.livestream.label", "Livestream")}:</strong> ${escapeMsiHtml_(hasLivestream ? yesText : noText)}</li>
     ` : "";
 
     const weddingBlock = (ctxType === "wedding") ? `
-      <li><strong>Bride:</strong> ${formElements.BrideNm?.value || "(none)"}</li>
-      <li><strong>Groom:</strong> ${formElements.BridegrmNm?.value || "(none)"}</li>
-      <li><strong>Story:</strong> ${formElements.weddingStry?.value || "(none)"}</li>
+      <li><strong>${label("people.private.wedding.bride_placeholder", "Bride Name")}:</strong> ${value(formElements.BrideNm?.value)}</li>
+      <li><strong>${label("people.private.wedding.groom_placeholder", "Bridegroom Name")}:</strong> ${value(formElements.BridegrmNm?.value)}</li>
+      <li><strong>${label("people.summary.story", "Story")}:</strong> ${value(formElements.weddingStry?.value)}</li>
     ` : "";
 
     const summaryHTML = `
       <ul>
-        <li><strong>Invitation Type:</strong> ${readableType}</li>
+        <li><strong>${label("people.summary.invitation_type", "Invitation Type")}:</strong> ${value(readableType, notSelectedText)}</li>
         ${weddingBlock}
         ${birthdayBlock}
         ${eventBlock}
         ${conventionBlock}
         ${inaugurationBlock}
-        <li><strong>Selected Template:</strong> ${templateVal || "(none)"}</li>
-        <li><strong>Promo Code:</strong> ${formElements.wedprmocd?.value || "(none)"}</li>
-        <li><strong>Guest names entered:</strong> ${guestCountForPricing}</li>
-        <li><strong>PDF/QR package:</strong> ${pdfQrQuantity > 0 ? "Yes" : "No - digital only"}</li>
-        <li><strong>PDF/QR ticket quantity:</strong> ${pdfQrQuantity}</li>
-        <li><strong>Image mode:</strong> ${imgMode || "(not selected)"}</li>
-        ${uploadedName ? `<li><strong>Uploaded file:</strong> ${uploadedName}</li>` : ""}
+        <li><strong>${label("people.summary.selected_template", "Selected Template")}:</strong> ${value(templateVal)}</li>
+        <li><strong>${label("people.summary.promo_code", "Promo Code")}:</strong> ${value(formElements.wedprmocd?.value)}</li>
+        <li><strong>${label("people.summary.guest_names_entered", "Guest names entered")}:</strong> ${guestCountForPricing}</li>
+        <li><strong>${label("people.summary.pdf_qr_package", "PDF/QR package")}:</strong> ${escapeMsiHtml_(pdfQrQuantity > 0 ? yesText : digitalOnlyText)}</li>
+        <li><strong>${label("people.summary.pdf_qr_ticket_quantity", "PDF/QR ticket quantity")}:</strong> ${pdfQrQuantity}</li>
+        <li><strong>${label("people.summary.image_mode", "Image mode")}:</strong> ${escapeMsiHtml_(getMsiImageModeSummaryLabel_(imgMode))}</li>
+        ${uploadedName ? `<li><strong>${label("people.summary.uploaded_file", "Uploaded file")}:</strong> ${escapeMsiHtml_(uploadedName)}</li>` : ""}
       </ul>
       <hr/>
-      <h5>Event Details</h5>
+      <h5>${label("people.events.section_title", "Event Details")}</h5>
       ${generateMsiOpenEventSummaryRows_()}
       <hr/>
-      <h5>Guest List</h5>
+      <h5>${label("people.summary.guest_list", "Guest List")}</h5>
       <ul>${Array.from(formElements.listContainerWed?.querySelectorAll(".listItem, input, textarea") || [])
         .filter(el => el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"))
-        .map((el, i) => `<li>${i + 1}. ${el.value || "(empty)"}</li>`)
+        .map((el, i) => `<li>${i + 1}. ${escapeMsiHtml_(el.value || msiPeopleT_("people.summary.empty", "(empty)"))}</li>`)
         .join("")}
       </ul>
     `;
 
     if (!safeShowSummaryModal?.(summaryHTML)) {
-      alert("Could not open the summary. Please refresh and try again.");
+      alert(
+        msiPeopleT_(
+          "people.validation.summary_open_failed",
+          "Could not open the summary. Please refresh and try again."
+        )
+      );
       done();
       return;
     }
@@ -4287,11 +5028,16 @@ sendBtn?.addEventListener("click", (e) => {
   } catch (err) {
     console.error("[sendBtn] handler failed:", err);
     done();
-    alert("Unexpected error while preparing the summary. Please refresh and try again.");
+    alert(
+      msiPeopleT_(
+        "people.validation.summary_prepare_failed",
+        "Unexpected error while preparing the summary. Please refresh and try again."
+      )
+    );
   }
 });
-      
-      
+
+
 
 // Ensure spinner is idle when modal shows
 document.getElementById("summaryModal")
@@ -4308,46 +5054,46 @@ document.getElementById("summaryModal")
   btn.dataset.guestGuard = "1";
 
   btn.addEventListener("click", (e) => {
-  syncMsiOptionalEventBlocksBeforeRead_();  /*This prevents a stale modal from saving if the user changed Event 2/Event 3 after the previous review. */
+    syncMsiOptionalEventBlocksBeforeRead_();  /*This prevents a stale modal from saving if the user changed Event 2/Event 3 after the previous review. */
 
-  const eventMissing = validateMsiOpenEventFields_();
+    const eventMissing = validateMsiOpenEventFields_();
 
-  if (eventMissing.length) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    if (eventMissing.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
 
-    alert(eventMissing.join("\n"));
-    return;
-  }
+      alert(eventMissing.join("\n"));
+      return;
+    }
 
-  //:::::Also block final Save Draft, for safety
-  /*
-   So the confirm guard should now check:
-    1. Main invitation fields
-    2. Open event fields
-    3. Guest list
-    4. PDF/QR package
-  */
+    //:::::Also block final Save Draft, for safety
+    /*
+     So the confirm guard should now check:
+      1. Main invitation fields
+      2. Open event fields
+      3. Guest list
+      4. PDF/QR package
+    */
     const mainFieldMissing = validateMsiInvitationMainFields_();
 
-  if (mainFieldMissing.length) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    if (mainFieldMissing.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
 
-    alert(mainFieldMissing.join("\n"));
-    return;
-  }
-  //:::::::::::::::::::::::::::::::::::::::::::::::::::
-  //:::::::::::::::::::::::::::::::::::::::::::::::::::
+      alert(mainFieldMissing.join("\n"));
+      return;
+    }
+    //:::::::::::::::::::::::::::::::::::::::::::::::::::
+    //:::::::::::::::::::::::::::::::::::::::::::::::::::
 
-  if (!window.validateGuestList() || !validatePdfQrPackage_()) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
-  }
-}, true);
+    if (!window.validateGuestList() || !validatePdfQrPackage_()) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    }
+  }, true);
 })();
 
 ///:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -4388,7 +5134,14 @@ async function resolveTemplateForMergeGeneric(typeKey, group) {
 
   const hiddenId = resolveTemplateTargetFieldIdSync() || ctx.targetFieldId;
   const raw = hiddenId ? (document.getElementById(hiddenId)?.value || "").trim() : "";
-  if (!raw) throw new Error("Template not chosen (hidden field empty).");
+  if (!raw) {
+    throw new Error(
+      msiPeopleT_(
+        "people.validation.choose_template_first",
+        "Please choose a template first."
+      )
+    );
+  }
 
   const baseId = raw.replace(/\.(html|png|jpg|jpeg|webp)$/i, "").trim();
   const htmlFile = `${baseId}.html`;
@@ -4526,6 +5279,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   updateInvitationPageTitle();
+
+  if (window.i18next?.on && !window.__msiInvitationPageTitleI18nBound) {
+    window.__msiInvitationPageTitleI18nBound = true;
+    const refreshInvitationPageTitle = () => setTimeout(updateInvitationPageTitle, 0);
+    window.i18next.on("languageChanged", refreshInvitationPageTitle);
+    window.i18next.on("loaded", refreshInvitationPageTitle);
+  }
   ///////////////////End PageHeader:::::::::::::::::::
 
 
@@ -4579,76 +5339,81 @@ document.addEventListener("DOMContentLoaded", () => {
     section2.style.removeProperty?.("display");
     section2.removeAttribute?.("hidden");
     section2.querySelectorAll("*").forEach(el => {
+      if (isInsideMsiRemovedOptionalEvent_(el)) return;
+
       el.classList?.remove("d-none", "visually-hidden", "collapse", "collapsed");
       el.style?.removeProperty?.("display");
       el.removeAttribute?.("hidden");
     });
+
+    forceKeepMsiRemovedOptionalEventsHidden_();
+
     document.getElementById("radioUseImageYes_wed")?.setAttribute("disabled", "true");
     document.getElementById("radioUseImageNo_wed")?.setAttribute("disabled", "true");
   }
 
   // ---------- Upload UI: show/hide only file controls (NOT the radios) ----------// Show/hide only the file controls (label(s), input, preview) — not the radios.
   // Works even if there are multiple labels that point to the file input.
-function setFileControlsVisible(on) {
-  const section2 = document.getElementById("section2");
-  const phase2 = document.getElementById("phase2Container");
+  function setFileControlsVisible(on) {
+    const section2 = document.getElementById("section2");
+    const phase2 = document.getElementById("phase2Container");
 
-  const wrapper = document.getElementById("fileUploadWrapper");
-  const row = document.getElementById("fileInputRow");
-  const guide = document.getElementById("uploadGuideText");
+    const wrapper = document.getElementById("fileUploadWrapper");
+    const row = document.getElementById("fileInputRow");
+    const guide = document.getElementById("uploadGuideText");
 
-  const input = document.getElementById("fileInput");
-  const preview = document.getElementById("uploadPreview");
-  const label = document.querySelector('label[for="fileInput"]');
-  const spinner = document.getElementById("uploadSpinner");
+    const input = document.getElementById("fileInput");
+    const preview = document.getElementById("uploadPreview");
+    const label = document.querySelector('label[for="fileInput"]');
+    const spinner = document.getElementById("uploadSpinner");
 
-  if (on) {
-    [section2, phase2].filter(Boolean).forEach(el => {
-      el.classList.remove("d-none");
+    if (on) {
+      [section2, phase2].filter(Boolean).forEach(el => {
+        el.classList.remove("d-none");
+        el.removeAttribute?.("hidden");
+        el.style.setProperty("display", "block", "important");
+      });
+    }
+
+    // Do NOT include spinner here.
+    // Spinner should only be shown during actual upload.
+    const parts = [wrapper, row, guide, label, input, preview].filter(Boolean);
+
+    parts.forEach(el => {
+      el.classList.toggle("d-none", !on);
       el.removeAttribute?.("hidden");
-      el.style.setProperty("display", "block", "important");
+      el.style.setProperty("display", on ? "block" : "none", "important");
+    });
+
+    if (spinner) {
+      spinner.classList.add("d-none");
+      spinner.style.setProperty("display", "none", "important");
+    }
+
+    if (input) {
+      const isEditMode =
+        (new URLSearchParams(location.search).get("mode") || "").toLowerCase() === "edit";
+
+      const hasExistingImage =
+        !!String(sessionStorage.getItem("uploadedImageUrl") || "").trim();
+
+      input.disabled = !on;
+
+      // In edit mode, replacing the image is optional.
+      input.required = !!on && !isEditMode && !hasExistingImage;
+
+      if (!on) input.value = "";
+    }
+
+    console.log("[UPLOAD-UI] setFileControlsVisible:", {
+      on,
+      hasWrapper: !!wrapper,
+      hasInput: !!input,
+      inputDisabled: input?.disabled,
+      inputRequired: input?.required,
+      spinnerHidden: true,
     });
   }
-
-  // Do NOT include spinner here.
-  // Spinner should only be shown during actual upload.
-  const parts = [wrapper, row, guide, label, input, preview].filter(Boolean);
-
-  parts.forEach(el => {
-    el.classList.toggle("d-none", !on);
-    el.removeAttribute?.("hidden");
-    el.style.setProperty("display", on ? "block" : "none", "important");
-  });
-
-  if (spinner) {
-    spinner.classList.add("d-none");
-    spinner.style.setProperty("display", "none", "important");
-  }
-
-  if (input) {
-    const isEditMode =
-      (new URLSearchParams(location.search).get("mode") || "").toLowerCase() === "edit";
-
-    const hasExistingImage =
-      !!String(sessionStorage.getItem("uploadedImageUrl") || "").trim();
-
-    input.disabled = !on;
-
-    // In edit mode, replacing the image is optional.
-    input.required = !!on && !isEditMode && !hasExistingImage;
-
-    if (!on) input.value = "";
-  }
-
-  console.log("[UPLOAD-UI] setFileControlsVisible:", {
-    on,
-    hasWrapper: !!wrapper,
-    hasInput: !!input,
-    inputDisabled: input?.disabled,
-    inputRequired: input?.required,
-    spinnerHidden: true,
-  });
-}
 
 
   function currentMode() {
@@ -4660,13 +5425,32 @@ function setFileControlsVisible(on) {
     const guideWrap = document.getElementById("uploadGuideText");
     if (!guideWrap) return;
 
+    const uploadStep = escapeMsiHtml_(
+      msiPeopleT_(
+        "people.upload.step_1",
+        "STEP-1: Proceed with uploading your image here"
+      )
+    );
+    const formStep = escapeMsiHtml_(
+      msiPeopleT_(
+        "people.upload.step_2",
+        "STEP-2: Fill out the form below and submit"
+      )
+    );
+    const formOnlyStep = escapeMsiHtml_(
+      msiPeopleT_(
+        "people.upload.form_step_1",
+        "STEP-1: Fill out the form below and submit"
+      )
+    );
+
     guideWrap.innerHTML = showUploadStep
       ? `
-        <h4 id="guideStepUpload" class="mb-3">STEP-1: Proceed with uploading your image here</h4>
-        <h4 id="guideStepForm" class="mb-3">STEP-2: Fill out the form below and submit</h4>
+        <h4 id="guideStepUpload" class="mb-3">${uploadStep}</h4>
+        <h4 id="guideStepForm" class="mb-3">${formStep}</h4>
       `
       : `
-        <h4 id="guideStepForm" class="mb-3">STEP-1: Fill out the form below and submit</h4>
+        <h4 id="guideStepForm" class="mb-3">${formOnlyStep}</h4>
       `;
   }
 
@@ -4770,136 +5554,166 @@ function setFileControlsVisible(on) {
   setTimeout(applyGuestViaBodyClass, 0);   // post-paint
   requestAnimationFrame(applyGuestViaBodyClass);
 
-// ---------- Type selection with edit/return guard ----------
-function keepCurrentSelectionInPhase2(ctx, source = "type-handler") {
-  if (typeof enforcePhase2 === "function") {
-    enforcePhase2();
-  } else if (typeof showAllFormElementsAfterPicker === "function") {
-    (showAllFormElementsAfterPicker.length >= 2)
-      ? showAllFormElementsAfterPicker("section2", "uploadBlock")
-      : showAllFormElementsAfterPicker("section2");
-  } else {
-    phase2Fallback();
-  }
-
-  setStage("fillForm", ctx.typeKey);
-
-  try {
-    if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
-      scheduleUsrUploadUiRestoreForEdit_();
-    }
-  } catch (e) {
-    console.warn("[EDIT-UPLOAD] schedule from type handler failed:", e);
-  }
-}
-
-function isEditFlowActive_() {
-  const p = new URLSearchParams(location.search);
-
-  return (
-    String(p.get("mode") || "").toLowerCase() === "edit" ||
-    !!String(p.get("ticket") || p.get("ticketId") || "").trim() ||
-    !!window.__msiEditCtx?.ticketId
-  );
-}
-
-
-
-function onPrivateInvitationsChange() {
-  const selected = (window.formElements?.privateInvitations?.value) || privSel?.value;
-  if (!selected) return;
-
-  const ctx = resolveSelectedContext();
-  if (ctx.categoryKey !== "private") return;
-
-  setSessionTypeContext(ctx);
-
-  if (corpSel) corpSel.disabled = true;
-
-  // EDIT MODE: never reset template/session state and never go back to Phase-1.
-  if (isEditFlowActive_()) {
-    keepCurrentSelectionInPhase2(ctx, "Private handler edit guard");
-    console.log("[MSI] Private handler: edit guard → Phase-2 kept", ctx);
-    return;
-  }
-
-  // PICKER RETURN: keep Phase-2 and only ensure the correct type block is visible.
-  if (isReturningFromPicker()) {
-    keepCurrentSelectionInPhase2(ctx, "Private handler return guard");
-    console.log("[MSI] Private handler: return guard → Phase-2 kept", ctx);
-    return;
-  }
-
-  // FRESH SELECTION: reset picker/template state for a new invitation run.
-  try {
-    sessionStorage.setItem("selectedCategory", ctx.categoryKey);
-    sessionStorage.setItem("selectedTypeKey", ctx.typeKey);
-    sessionStorage.setItem("selectedInvitationType", ctx.typeKey);
-    sessionStorage.setItem("templateTargetFieldId", ctx.targetFieldId);
-
-    if (typeof startNewTicketSession === "function") {
-      startNewTicketSession();
+  // ---------- Type selection with edit/return guard ----------
+  function keepCurrentSelectionInPhase2(ctx, source = "type-handler") {
+    if (typeof enforcePhase2 === "function") {
+      enforcePhase2();
+    } else if (typeof showAllFormElementsAfterPicker === "function") {
+      (showAllFormElementsAfterPicker.length >= 2)
+        ? showAllFormElementsAfterPicker("section2", "uploadBlock")
+        : showAllFormElementsAfterPicker("section2");
+    } else {
+      phase2Fallback();
     }
 
+    setStage("fillForm", ctx.typeKey);
+
+    try {
+      if (typeof scheduleUsrUploadUiRestoreForEdit_ === "function") {
+        scheduleUsrUploadUiRestoreForEdit_();
+      }
+    } catch (e) {
+      console.warn("[EDIT-UPLOAD] schedule from type handler failed:", e);
+    }
+  }
+
+  function isEditFlowActive_() {
+    const p = new URLSearchParams(location.search);
+
+    return (
+      String(p.get("mode") || "").toLowerCase() === "edit" ||
+      !!String(p.get("ticket") || p.get("ticketId") || "").trim() ||
+      !!window.__msiEditCtx?.ticketId
+    );
+  }
+
+
+
+  function resetInvitationSelection(ctx) {
     sessionStorage.setItem("templateSelected", "false");
     sessionStorage.removeItem("selectedTemplateId");
     sessionStorage.removeItem("selectedTemplateHtml");
     sessionStorage.removeItem("selectedTemplateImage");
-  } catch (e) {
-    console.warn("[MSI] Private handler: session reset failed", e);
+    sessionStorage.removeItem("selectedTemplateGroup");
+    sessionStorage.removeItem("msi_image_mode");
+    sessionStorage.removeItem("uploadedImageUrl");
+    sessionStorage.removeItem("uploadedImageMeta");
+    const field = document.getElementById(ctx.targetFieldId);
+    if (field) field.value = "";
+    const fileInput = document.getElementById("fileInput");
+    if (fileInput) fileInput.value = "";
+    const preview = document.getElementById("uploadPreview");
+    if (preview) {
+      preview.removeAttribute("src");
+      preview.style.display = "none";
+    }
+    document.querySelectorAll('#uploadBlock input[type="radio"]').forEach(radio => {
+      radio.checked = false;
+    });
+    const publish = document.getElementById("publishInvitationBtn");
+    if (publish) publish.disabled = true;
+    safeHideSummaryModal();
   }
 
-  setStage("chooseImage");
-  console.log("[MSI] Private handler: Phase-1 applied", ctx);
-}
+  function onPrivateInvitationsChange() {
+    const selected = (window.formElements?.privateInvitations?.value) || privSel?.value;
+    if (!selected) return;
 
-function onCorporateInvitationsChange() {
-  const selected = (window.formElements?.corporateInvitations?.value) || corpSel?.value;
-  if (!selected) return;
+    const ctx = resolveSelectedContext();
+    if (ctx.categoryKey !== "private") return;
 
-  const ctx = resolveSelectedContext();
-  if (ctx.categoryKey !== "corporate") return;
+    const samePickerContext =
+      sessionStorage.getItem("selectedCategory") === ctx.categoryKey &&
+      sessionStorage.getItem("selectedTypeKey") === ctx.typeKey &&
+      sessionStorage.getItem("templateTargetFieldId") === ctx.targetFieldId;
 
-  setSessionTypeContext(ctx);
+    setSessionTypeContext(ctx);
 
-  if (privSel) privSel.disabled = true;
+    if (corpSel) corpSel.disabled = true;
 
-  // EDIT MODE: never reset template/session state and never go back to Phase-1.
-  if (isEditFlowActive_()) {
-    keepCurrentSelectionInPhase2(ctx, "Corporate handler edit guard");
-    console.log("[MSI] Corporate handler: edit guard → Phase-2 kept", ctx);
-    return;
-  }
-
-  // PICKER RETURN: keep Phase-2 and only ensure the correct type block is visible.
-  if (isReturningFromPicker()) {
-    keepCurrentSelectionInPhase2(ctx, "Corporate handler return guard");
-    console.log("[MSI] Corporate handler: return guard → Phase-2 kept", ctx);
-    return;
-  }
-
-  // FRESH SELECTION: reset picker/template state for a new invitation run.
-  try {
-    sessionStorage.setItem("selectedCategory", ctx.categoryKey);
-    sessionStorage.setItem("selectedTypeKey", ctx.typeKey);
-    sessionStorage.setItem("selectedInvitationType", ctx.typeKey);
-    sessionStorage.setItem("templateTargetFieldId", ctx.targetFieldId);
-
-    if (typeof startNewTicketSession === "function") {
-      startNewTicketSession();
+    // EDIT MODE: never reset template/session state and never go back to Phase-1.
+    if (isEditFlowActive_()) {
+      keepCurrentSelectionInPhase2(ctx, "Private handler edit guard");
+      console.log("[MSI] Private handler: edit guard → Phase-2 kept", ctx);
+      return;
     }
 
-    sessionStorage.setItem("templateSelected", "false");
-    sessionStorage.removeItem("selectedTemplateId");
-    sessionStorage.removeItem("selectedTemplateHtml");
-    sessionStorage.removeItem("selectedTemplateImage");
-  } catch (e) {
-    console.warn("[MSI] Corporate handler: session reset failed", e);
+    // PICKER RETURN: keep Phase-2 and only ensure the correct type block is visible.
+    if (samePickerContext && isReturningFromPicker()) {
+      keepCurrentSelectionInPhase2(ctx, "Private handler return guard");
+      console.log("[MSI] Private handler: return guard → Phase-2 kept", ctx);
+      return;
+    }
+
+    // FRESH SELECTION: reset picker/template state for a new invitation run.
+    try {
+      sessionStorage.setItem("selectedCategory", ctx.categoryKey);
+      sessionStorage.setItem("selectedTypeKey", ctx.typeKey);
+      sessionStorage.setItem("selectedInvitationType", ctx.typeKey);
+      sessionStorage.setItem("templateTargetFieldId", ctx.targetFieldId);
+
+      if (typeof startNewTicketSession === "function") {
+        startNewTicketSession();
+      }
+
+      resetInvitationSelection(ctx);
+    } catch (e) {
+      console.warn("[MSI] Private handler: session reset failed", e);
+    }
+
+    setStage("chooseImage");
+    console.log("[MSI] Private handler: Phase-1 applied", ctx);
   }
 
-  setStage("chooseImage");
-  console.log("[MSI] Corporate handler: Phase-1 applied", ctx);
-}
+  function onCorporateInvitationsChange() {
+    const selected = (window.formElements?.corporateInvitations?.value) || corpSel?.value;
+    if (!selected) return;
+
+    const ctx = resolveSelectedContext();
+    if (ctx.categoryKey !== "corporate") return;
+
+    const samePickerContext =
+      sessionStorage.getItem("selectedCategory") === ctx.categoryKey &&
+      sessionStorage.getItem("selectedTypeKey") === ctx.typeKey &&
+      sessionStorage.getItem("templateTargetFieldId") === ctx.targetFieldId;
+
+    setSessionTypeContext(ctx);
+
+    if (privSel) privSel.disabled = true;
+
+    // EDIT MODE: never reset template/session state and never go back to Phase-1.
+    if (isEditFlowActive_()) {
+      keepCurrentSelectionInPhase2(ctx, "Corporate handler edit guard");
+      console.log("[MSI] Corporate handler: edit guard → Phase-2 kept", ctx);
+      return;
+    }
+
+    // PICKER RETURN: keep Phase-2 and only ensure the correct type block is visible.
+    if (samePickerContext && isReturningFromPicker()) {
+      keepCurrentSelectionInPhase2(ctx, "Corporate handler return guard");
+      console.log("[MSI] Corporate handler: return guard → Phase-2 kept", ctx);
+      return;
+    }
+
+    // FRESH SELECTION: reset picker/template state for a new invitation run.
+    try {
+      sessionStorage.setItem("selectedCategory", ctx.categoryKey);
+      sessionStorage.setItem("selectedTypeKey", ctx.typeKey);
+      sessionStorage.setItem("selectedInvitationType", ctx.typeKey);
+      sessionStorage.setItem("templateTargetFieldId", ctx.targetFieldId);
+
+      if (typeof startNewTicketSession === "function") {
+        startNewTicketSession();
+      }
+
+      resetInvitationSelection(ctx);
+    } catch (e) {
+      console.warn("[MSI] Corporate handler: session reset failed", e);
+    }
+
+    setStage("chooseImage");
+    console.log("[MSI] Corporate handler: Phase-1 applied", ctx);
+  }
 
   wireOnce(privSel, "change", onPrivateInvitationsChange, "data-wired-private");
   wireOnce(corpSel, "change", onCorporateInvitationsChange, "data-wired-corporate");
@@ -4963,11 +5777,21 @@ function navigateSameTabOrInline(url) {
       slot.style.marginTop = "1rem";
       host.appendChild(slot);
     }
+    const readyMessage = escapeMsiHtml_(
+      msiPeopleT_(
+        "people.status.invitation_ready_open_below",
+        "Your invitation is ready. Click below to open it."
+      )
+    );
+    const openLabel = escapeMsiHtml_(
+      msiPeopleT_("people.actions.open_invitation", "Open invitation")
+    );
+
     slot.innerHTML = `
       <div class="alert alert-info" role="alert" style="margin-bottom:12px">
-        Your invitation is ready. Click below to open it.
+        ${readyMessage}
       </div>
-      <a class="btn btn-primary" href="${url}" target="_self" rel="noreferrer">Open invitation</a>
+      <a class="btn btn-primary" href="${url}" target="_self" rel="noreferrer">${openLabel}</a>
     `;
   }
 }
@@ -5039,7 +5863,7 @@ function msiGetByIdInScope_(scope, id) {
       try {
         const local = scope.querySelector(`[id="${String(id).replace(/"/g, '\\"')}"]`);
         if (local) return local;
-      } catch {}
+      } catch { }
     }
   }
   return document.getElementById(id);
@@ -5236,14 +6060,14 @@ function collectEventFromDom(idx) {
     publishBtn.id = "publishInvitationBtn";
     publishBtn.type = "button";
     publishBtn.className = "btn btn-success ms-2"; // Bootstrap-friendly
-    publishBtn.textContent = "Publish Invitation";
+    publishBtn.textContent = msiPeopleT_("people.actions.publish_invitation", "Publish Invitation");
     publishBtn.disabled = true;
     footer?.appendChild(publishBtn);
   }
 
   // Store original publish label once
   if (publishBtn && !publishBtn.dataset.originalLabel) {
-    publishBtn.dataset.originalLabel = publishBtn.textContent || "Publish Invitation";
+    publishBtn.dataset.originalLabel = publishBtn.textContent || msiPeopleT_("people.actions.publish_invitation", "Publish Invitation");
   }
 
   // Helper: edit context
@@ -5276,12 +6100,20 @@ function collectEventFromDom(idx) {
     }
 
     const user = auth?.currentUser || null;
-    if (!user) throw new Error("Not signed in.");
+    if (!user) throw new Error(
+      msiPeopleT_("people.errors.not_signed_in", "Not signed in.")
+    );
 
-    const uid = window.msiUser?.uid || user.uid || "dev-local";
+    const uid = user.uid;
     const idToken = await user.getIdToken();
 
     const invitationLanguage = getCurrentInvitationLanguage_();
+
+    const appCheckToken = await getAppCheckTokenSafe_();
+
+    if (!appCheckToken) {
+      throw new Error("Secure validation is not ready. Please refresh and try again.");
+    }
 
     const result = await handleFinalSubmission({
       ticketId,
@@ -5296,6 +6128,7 @@ function collectEventFromDom(idx) {
       debugNoScripts: true,
       group,
       idToken,
+      appCheckToken,
     });
 
     const publishedUrl = typeof result === "string"
@@ -5308,12 +6141,24 @@ function collectEventFromDom(idx) {
 
     if (!publishOk) {
       console.error("[publish] merge failed:", result);
-      throw new Error(result?.error || result?.message || "mergeAndPublishV2 failed.");
+      throw new Error(
+        result?.error ||
+        result?.message ||
+        msiPeopleT_(
+          "people.publish.merge_failed",
+          "The invitation could not be merged and published."
+        )
+      );
     }
 
     if (!publishedUrl || !publishedPath) {
       console.error("[publish] merge incomplete (missing url/path):", result);
-      throw new Error("Publish failed: merged invitation assets were not created.");
+      throw new Error(
+        msiPeopleT_(
+          "people.publish.assets_missing",
+          "Publish failed because the merged invitation assets were not created."
+        )
+      );
     }
 
     sessionStorage.setItem("lastPublishedUrl", publishedUrl);
@@ -5354,7 +6199,7 @@ function collectEventFromDom(idx) {
       window.__msiDraftSaved = false;
       publishBtn.disabled = true;
 
-      const pubLabel = publishBtn.dataset.originalLabel || "Publish Invitation";
+      const pubLabel = publishBtn.dataset.originalLabel || msiPeopleT_("people.actions.publish_invitation", "Publish Invitation");
       publishBtn.textContent = pubLabel;
 
       console.log("[DRAFT] changes detected → draft dirty; publish disabled");
@@ -5368,6 +6213,9 @@ function collectEventFromDom(idx) {
   confirmBtn.addEventListener("click", async (e) => {
     e.preventDefault();
     e.stopPropagation();
+
+    const user = await requireInvitationUser();
+    if (!user || confirmBtn.disabled) return;
 
     const okGuest = (typeof validateGuestList === "function") ? validateGuestList() : ((typeof window.validateGuestList === "function") ? window.validateGuestList() : true);
 
@@ -5390,12 +6238,20 @@ function collectEventFromDom(idx) {
 
     const originalLabel = confirmBtn.textContent;
     confirmBtn.disabled = true;
-    confirmBtn.textContent = "Saving draft…";
+    confirmBtn.textContent = msiPeopleT_(
+      "people.actions.saving_draft",
+      "Saving draft…"
+    );
 
+    let draftSessionKey = sessionStorage.getItem("idempKey");
+    if (!draftSessionKey || draftSessionKey.length < 20) {
+      draftSessionKey = buildIdempotencyKey();
+      sessionStorage.setItem("idempKey", draftSessionKey);
+    }
     let success = false;
 
     try {
-       syncMsiOptionalEventBlocksBeforeRead_(); /*The final Save Draft handler currently builds events directly from collectEventFromDom(1), (2), and (3). This makes sure the event state is repaired immediately before payload creation. */
+      syncMsiOptionalEventBlocksBeforeRead_(); /*The final Save Draft handler currently builds events directly from collectEventFromDom(1), (2), and (3). This makes sure the event state is repaired immediately before payload creation. */
 
       // Build events
       const events = [];
@@ -5403,9 +6259,8 @@ function collectEventFromDom(idx) {
       const e2 = collectEventFromDom(2); if (e2) events.push(e2);
       const e3 = collectEventFromDom(3); if (e3) events.push(e3);
 
-      const user = auth?.currentUser || null;
-      const uid = user?.uid || sessionStorage.getItem("uid") || null;
-      const email = user?.email || sessionStorage.getItem("email") || null;
+      const uid = user.uid;
+      const email = user.email || null;
 
       const ctx = resolveSelectedContext();                 // { categoryKey, typeKey, ... }
 
@@ -5447,16 +6302,16 @@ function collectEventFromDom(idx) {
         ? (document.getElementById(`hasLivestreamYes_${typeKey}`)?.checked === true)
         : false;
 
-   // TEMP PRICING FIX (remove when real pricing engine is implemented)
-// Temporary base price used only so promo discount, finalAmount,
-// and agent commission calculations produce meaningful values.
-// Discount is applied first, then commission is calculated on finalAmount.
-     
+      // TEMP PRICING FIX (remove when real pricing engine is implemented)
+      // Temporary base price used only so promo discount, finalAmount,
+      // and agent commission calculations produce meaningful values.
+      // Discount is applied first, then commission is calculated on finalAmount.
+
       const pdfQrQuantity = getSelectedPdfQrQuantity_();
       const invitationLanguage = getCurrentInvitationLanguage_();
 
       const payload = {
-      
+
         uid,
         email,
 
@@ -5465,11 +6320,11 @@ function collectEventFromDom(idx) {
 
         category: ctx.categoryKey || "private",
         invitationType: typeKey,
-       
+
         pricingPlanKey:
-        document.getElementById("pricingPlanKey")?.value ||
-        sessionStorage.getItem("msi_pricing_plan_key") ||
-        "one_off",
+          document.getElementById("pricingPlanKey")?.value ||
+          sessionStorage.getItem("msi_pricing_plan_key") ||
+          "one_off",
 
         templateId: (() => {
           const fid = getActiveTemplateTargetFieldId();
@@ -5479,9 +6334,9 @@ function collectEventFromDom(idx) {
 
         // keep legacy "type" field, but also add canonical typeKey for new renderers
         type: (
-          sessionStorage.getItem("selectedTypeKey") || 
-          sessionStorage.getItem("selectedInvitationType") || 
-          typeKey || 
+          sessionStorage.getItem("selectedTypeKey") ||
+          sessionStorage.getItem("selectedInvitationType") ||
+          typeKey ||
           "wedding"
         ),
 
@@ -5510,25 +6365,25 @@ function collectEventFromDom(idx) {
         // normalized fields for all invitation types
         name1:
           (typeKey === "event") ? eventName :
-          (typeKey === "convention") ? conventionName :
-          (typeKey === "inauguration") ? inaugurationName :
-          (typeKey === "birthday") ? bdayName :
-          (typeKey === "wedding") ? (formElements.BrideNm?.value?.trim() || "") :
-          "",
+            (typeKey === "convention") ? conventionName :
+              (typeKey === "inauguration") ? inaugurationName :
+                (typeKey === "birthday") ? bdayName :
+                  (typeKey === "wedding") ? (formElements.BrideNm?.value?.trim() || "") :
+                    "",
 
         name2:
           (typeKey === "wedding") ? (formElements.BridegrmNm?.value?.trim() || "") :
-          "",
+            "",
 
         comment:
           (typeKey === "event") ? eventNote :
-          (typeKey === "convention") ? conventionNote :
-          (typeKey === "inauguration") ? inaugurationNote :
-          (typeKey === "birthday") ? bdayNote :
-          (typeKey === "wedding") ? (formElements.weddingStry?.value?.trim() || "") :
-          "",
-        
-       
+            (typeKey === "convention") ? conventionNote :
+              (typeKey === "inauguration") ? inaugurationNote :
+                (typeKey === "birthday") ? bdayNote :
+                  (typeKey === "wedding") ? (formElements.weddingStry?.value?.trim() || "") :
+                    "",
+
+
         promo: formElements.wedprmocd?.value?.trim() || "",
         pdfQrQuantity,
         pdfQrPackage: pdfQrQuantity > 0 ? "digital_with_pdf_qr" : "digital_only",
@@ -5549,7 +6404,12 @@ function collectEventFromDom(idx) {
       applyDisplayContractToPayload_(payload, displayMeta);
 
       if (!payload.templateId) {
-        alert("Please choose a template first.");
+        alert(
+          msiPeopleT_(
+            "people.validation.choose_template_first",
+            "Please choose a template first."
+          )
+        );
         return;
       }
 
@@ -5577,7 +6437,15 @@ function collectEventFromDom(idx) {
         ticketId = data.ticketId || data.duplicateOf;
       }
 
-      if (!ticketId) throw new Error("No ticketId returned/stored after draft save.");
+      if (!ticketId) throw new Error(
+        msiPeopleT_(
+          "people.draft.ticket_id_missing",
+          "No ticket ID was returned or stored after saving the draft."
+        )
+      );
+
+      if (sessionStorage.getItem("idempKey") !== draftSessionKey ||
+          auth.currentUser?.uid !== user.uid) return;
 
       sessionStorage.setItem("finalTicketId", ticketId);
 
@@ -5585,24 +6453,41 @@ function collectEventFromDom(idx) {
       window.__msiDraftSaved = true;
       publishBtn.disabled = false;
 
-      const pubLabel = publishBtn.dataset.originalLabel || publishBtn.textContent || "Publish Invitation";
+      const pubLabel = publishBtn.dataset.originalLabel || publishBtn.textContent || msiPeopleT_("people.actions.publish_invitation", "Publish Invitation");
       publishBtn.dataset.originalLabel = pubLabel;
       publishBtn.textContent = pubLabel;
 
       // UX
-      confirmBtn.textContent = "Draft Saved";
+      confirmBtn.textContent = msiPeopleT_(
+        "people.actions.draft_saved",
+        "Draft Saved"
+      );
       setTimeout(() => {
-        confirmBtn.textContent = originalLabel || "Save Draft";
+        confirmBtn.textContent =
+          originalLabel ||
+          msiPeopleT_("people.actions.save_draft", "Save Draft");
         confirmBtn.disabled = false;
       }, 600);
 
-      alert(`Draft saved (Ticket: ${ticketId}). Review your changes, then click "Publish Invitation".`);
+      alert(
+        msiPeopleT_(
+          "people.draft.saved_message",
+          "Draft saved (Ticket: {{ticketId}}). Click “Publish Invitation” after reviewing your entries.",
+          { ticketId }
+        )
+      );
 
       success = true;
 
     } catch (err) {
       console.error("[confirmSubmit] draft save failed:", err);
-      alert(`Draft save failed:\n${err?.message || err}`);
+      alert(
+        msiPeopleT_(
+          "people.draft.save_failed",
+          "Draft save failed:\n{{error}}",
+          { error: err?.message || err }
+        )
+      );
       confirmBtn.disabled = false;
       confirmBtn.textContent = originalLabel;
 
@@ -5622,6 +6507,8 @@ function collectEventFromDom(idx) {
     e.preventDefault();
     e.stopPropagation();
 
+    if (!await requireInvitationUser() || publishBtn.disabled) return;
+
     // If already published, open viewer
     if (window.__msiSubmitFinalized) {
       const finalId = sessionStorage.getItem("finalTicketId");
@@ -5635,31 +6522,39 @@ function collectEventFromDom(idx) {
 
     // Must save draft first
     if (!window.__msiDraftSaved) {
-      alert("Please click 'Save Draft' first (your latest changes are not saved yet).");
+      alert(
+        msiPeopleT_(
+          "people.draft.save_first",
+          "Please click “Save Draft” first. Your latest changes are not saved yet."
+        )
+      );
       return;
     }
 
     const ticketId = sessionStorage.getItem("finalTicketId");
     if (!ticketId) {
-      alert("No draft ticket found. Please click 'Save Draft' first.");
+      alert(
+        msiPeopleT_(
+          "people.draft.not_found",
+          "No draft ticket was found. Please click “Save Draft” first."
+        )
+      );
       window.__msiDraftSaved = false;
       publishBtn.disabled = true;
       return;
     }
 
     const ok = confirm(
-      "Publish this invitation now?\n\n" +
-      "After publishing:\n" +
-      "- Guests can open the invitation link\n" +
-      "- RSVP becomes available\n\n" +
-      "You can still edit later via the host edit layer.\n" +
-      "Payment must be made to keep invitation open, after viewing"
+      msiPeopleT_(
+        "people.publish.confirm",
+        "Publish this invitation now?\n\nAfter publishing:\n- Guests can access the invitation homepage\n- The RSVP page becomes available\n\nYou can still edit the invitation later from your admin page.\nThe invitation will be hidden after the preview period ends and unlocked once payment is made."
+      )
     );
     if (!ok) return;
 
     publishBtn.disabled = true;
     const original = publishBtn.textContent;
-    publishBtn.textContent = "Publishing…";
+    publishBtn.textContent = msiPeopleT_("people.actions.publishing", "Publishing…");
 
     try {
       const success = await publishOnceSameTicket(ticketId);
@@ -5675,8 +6570,14 @@ function collectEventFromDom(idx) {
       confirmBtn.disabled = true;
       formElements.submitWedBtn && (formElements.submitWedBtn.disabled = true);
 
-      publishBtn.textContent = "Published";
-      alert(`Published successfully (Ticket: ${ticketId}).`);
+      publishBtn.textContent = msiPeopleT_("people.actions.published", "Published");
+      alert(
+        msiPeopleT_(
+          "people.publish.success",
+          "Published successfully (Ticket: {{ticketId}}).",
+          { ticketId }
+        )
+      );
 
     } catch (err) {
       console.error("[publish] failed:", err);
@@ -5693,7 +6594,7 @@ function collectEventFromDom(idx) {
         const finalId = sessionStorage.getItem("finalTicketId") || ticketId;
         const lastPublishedUrl = sessionStorage.getItem("lastPublishedUrl") || "";
 
-        publishBtn.textContent = "Published";
+        publishBtn.textContent = msiPeopleT_("people.actions.published", "Published");
         publishBtn.disabled = false;
 
         // Optional: keep the draft button from being used as a re-publish path
@@ -5703,8 +6604,10 @@ function collectEventFromDom(idx) {
         try { safeHideSummaryModal(); } catch { }
 
         alert(
-          "This invitation was already published earlier.\n\n" +
-          "The existing published invitation will now be opened."
+          msiPeopleT_(
+            "people.publish.already_published",
+            "This invitation was already published earlier.\n\nThe existing published invitation will now be opened."
+          )
         );
 
         if (lastPublishedUrl) {
@@ -5721,7 +6624,13 @@ function collectEventFromDom(idx) {
         return;
       }
 
-      alert(`Publish failed:\n${msg}`);
+      alert(
+        msiPeopleT_(
+          "people.publish.failed",
+          "Publish failed:\n{{error}}",
+          { error: msg }
+        )
+      );
       publishBtn.disabled = !window.__msiDraftSaved;
       publishBtn.textContent = original;
     }
@@ -5793,25 +6702,75 @@ function loadImageFromFile_(file) {
 
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error("Could not read image."));
+      reject(
+        new Error(
+          msiPeopleT_(
+            "people.upload.read_failed",
+            "Could not read the image."
+          )
+        )
+      );
     };
 
     img.src = url;
   });
 }
 
-async function normalizeInvitationImage_(file, opts = {}) {
-  const {
-    maxOriginalMB = 10,
-    maxDimension = 1600,
-    outputType = "image/jpeg",
-    quality = 0.82,
-    maxFinalBytes = 1.5 * 1024 * 1024,
-    background = "#ffffff",
-  } = opts;
+const MSI_UPLOAD_IMAGE_RULES_ = Object.freeze({
+  /*
+   * User-uploaded hero images are normalized before Storage upload.
+   *
+   * Why:
+   * - templates can display smaller than the source image
+   * - large images slow PDF/GAS generation
+   * - Storage should receive a predictable, renderer-friendly asset
+   */
+  maxOriginalMB: 10,
 
-  if (file.size > maxOriginalMB * 1024 * 1024) {
-    throw new Error(`Image must be under ${maxOriginalMB} MB before processing.`);
+  // Reject extremely huge camera/design files before canvas processing gets risky.
+  maxSourceMegapixels: 36,
+
+  // Final uploaded image: longest side will not exceed this.
+  // 1200px is enough for invitation display and PDF while staying fast.
+  maxDimension: 1200,
+
+  // Final Storage object should normally stay below this.
+  maxFinalBytes: 700 * 1024,
+
+  outputType: "image/jpeg",
+
+  // Start high, reduce only if needed.
+  startQuality: 0.84,
+  minQuality: 0.58,
+  qualityStep: 0.08,
+
+  // Transparent PNG/WebP areas become white in JPG.
+  background: "#ffffff",
+});
+
+async function normalizeInvitationImage_(file, opts = {}) {
+  const cfg = {
+    ...MSI_UPLOAD_IMAGE_RULES_,
+    ...(opts || {}),
+  };
+
+  if (!file) {
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.no_file_selected",
+        "No image file was selected."
+      )
+    );
+  }
+
+  if (file.size > cfg.maxOriginalMB * 1024 * 1024) {
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.original_too_large",
+        "The image must be under {{maxMB}} MB before processing.",
+        { maxMB: cfg.maxOriginalMB }
+      )
+    );
   }
 
   const img = await loadImageFromFile_(file);
@@ -5820,10 +6779,33 @@ async function normalizeInvitationImage_(file, opts = {}) {
   const srcH = img.naturalHeight || img.height;
 
   if (!srcW || !srcH) {
-    throw new Error("Image dimensions could not be determined.");
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.dimensions_unknown",
+        "The image dimensions could not be determined."
+      )
+    );
   }
 
-  const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+  const sourceMegapixels = (srcW * srcH) / 1_000_000;
+
+  if (sourceMegapixels > cfg.maxSourceMegapixels) {
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.megapixels_too_large",
+        "The image is too large to process safely. Please use an image below {{maxMegapixels}} megapixels.",
+        { maxMegapixels: cfg.maxSourceMegapixels }
+      )
+    );
+  }
+
+  /*
+   * Shrink-to-fit rule:
+   * - never stretch small images upward
+   * - only shrink images whose longest side is above maxDimension
+   * - preserve original aspect ratio
+   */
+  const scale = Math.min(1, cfg.maxDimension / Math.max(srcW, srcH));
   const outW = Math.max(1, Math.round(srcW * scale));
   const outH = Math.max(1, Math.round(srcH * scale));
 
@@ -5831,25 +6813,69 @@ async function normalizeInvitationImage_(file, opts = {}) {
   canvas.width = outW;
   canvas.height = outH;
 
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Could not create image canvas.");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (!ctx) {
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.canvas_failed",
+        "Could not create the image-processing canvas."
+      )
+    );
+  }
 
-  // white background helps with transparent PNGs when exporting to JPEG
-  ctx.fillStyle = background;
+  // Good downscaling quality in browsers that support it.
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  // JPEG has no transparency. Fill transparent areas with white.
+  ctx.fillStyle = cfg.background;
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(img, 0, 0, outW, outH);
 
-  const blob = await new Promise((resolve) => {
-    canvas.toBlob(resolve, outputType, quality);
-  });
-
-  if (!blob) {
-    throw new Error("Image processing failed.");
+  async function canvasToBlob_(quality) {
+    return await new Promise((resolve) => {
+      canvas.toBlob(resolve, cfg.outputType, quality);
+    });
   }
 
-  if (blob.size > maxFinalBytes) {
+  let quality = cfg.startQuality;
+  let blob = null;
+
+  while (quality >= cfg.minQuality) {
+    blob = await canvasToBlob_(quality);
+
+    if (!blob) {
+      throw new Error(
+        msiPeopleT_(
+          "people.upload.processing_failed",
+          "Image processing failed."
+        )
+      );
+    }
+
+    if (blob.size <= cfg.maxFinalBytes) {
+      break;
+    }
+
+    quality = Number((quality - cfg.qualityStep).toFixed(2));
+  }
+
+  if (!blob) {
     throw new Error(
-      `Processed image is still too large (${Math.round(blob.size / 1024)} KB). Please use a smaller image.`
+      msiPeopleT_(
+        "people.upload.processing_failed",
+        "Image processing failed."
+      )
+    );
+  }
+
+  if (blob.size > cfg.maxFinalBytes) {
+    throw new Error(
+      msiPeopleT_(
+        "people.upload.processed_too_large",
+        "The processed image is still too large ({{sizeKB}} KB). Please use a smaller image.",
+        { sizeKB: Math.round(blob.size / 1024) }
+      )
     );
   }
 
@@ -5857,13 +6883,16 @@ async function normalizeInvitationImage_(file, opts = {}) {
     blob,
     width: outW,
     height: outH,
-    mime: outputType,
+    mime: cfg.outputType,
     ext: "jpg",
     size: blob.size,
+    originalWidth: srcW,
+    originalHeight: srcH,
+    originalSize: file.size,
+    qualityUsed: quality,
+    wasResized: outW !== srcW || outH !== srcH,
   };
 }
-
-
 
 
 /**
@@ -5889,70 +6918,90 @@ async function bindFileUploadOnce() {
 
   input.addEventListener("change", async (e) => {
 
-    
+
     const file = e.target.files?.[0];
-if (!file) return;
+    if (!file) return;
+    const user = await requireInvitationUser();
+    if (!user) {
+      input.value = "";
+      return;
+    }
+    if (input.files?.[0] !== file) return;
 
-const fileName = String(file.name || "").toLowerCase().trim();
-const mime = String(file.type || "").toLowerCase().trim();
+    const fileName = String(file.name || "").toLowerCase().trim();
+    const mime = String(file.type || "").toLowerCase().trim();
 
-const allowedMime = /^image\/(png|jpe?g|webp)$/i.test(mime);
-const allowedExt = /\.(png|jpe?g|webp)$/i.test(fileName);
-const isSvg = mime === "image/svg+xml" || /\.svg$/i.test(fileName);
-const isGif = mime === "image/gif" || /\.gif$/i.test(fileName);
+    const allowedMime = /^image\/(png|jpe?g|webp)$/i.test(mime);
+    const allowedExt = /\.(png|jpe?g|webp)$/i.test(fileName);
+    const isSvg = mime === "image/svg+xml" || /\.svg$/i.test(fileName);
+    const isGif = mime === "image/gif" || /\.gif$/i.test(fileName);
 
-if (isSvg || isGif || !allowedMime || !allowedExt) {
-  input.value = "";
-  if (preview) {
-    preview.removeAttribute("src");
-    preview.style.display = "none";
-  }
-  alert("Please upload a PNG, JPG, JPEG, or WEBP image. GIF and SVG are not supported.");
-  return;
-}
-
-let processed;
-try {
-  processed = await normalizeInvitationImage_(file, {
-    maxOriginalMB: 10,
-    maxDimension: 1600,
-    outputType: "image/jpeg",
-    quality: 0.82,
-    maxFinalBytes: 1.5 * 1024 * 1024,
-  });
-} catch (err) {
-  input.value = "";
-  if (preview) {
-    preview.removeAttribute("src");
-    preview.style.display = "none";
-  }
-  alert(err.message || "Image processing failed.");
-  return;
-}
-
-if (preview) {
-  preview.src = URL.createObjectURL(processed.blob);
-  preview.style.display = "block";
-}
-
-    // Ensure auth is ready (rules usually require request.auth != null)
-    const { getAuth, onAuthStateChanged } =
-      await import("https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js");
-
-    const auth = getAuth(app);
-    const user = auth.currentUser || await new Promise((resolve) => {
-      const unsub = onAuthStateChanged(auth, (u) => { unsub(); resolve(u); });
-    });
-
-    if (!user?.uid) {
-      alert("You must be logged in to upload an image.");
+    if (isSvg || isGif || !allowedMime || !allowedExt) {
+      input.value = "";
+      if (preview) {
+        preview.removeAttribute("src");
+        preview.style.display = "none";
+      }
+      alert(
+        msiPeopleT_(
+          "people.upload.invalid_format",
+          "Please upload a PNG, JPG, JPEG, or WEBP image. GIF and SVG are not supported."
+        )
+      );
       return;
     }
 
+    let processed;
+    try {
+      processed = await normalizeInvitationImage_(file);
+    } catch (err) {
+      input.value = "";
+      sessionStorage.removeItem("uploadedImageUrl");
+      sessionStorage.removeItem("uploadedImageMeta");
+
+      if (preview) {
+        preview.removeAttribute("src");
+        preview.style.display = "none";
+      }
+
+      alert(
+        err.message ||
+        msiPeopleT_(
+          "people.upload.processing_failed",
+          "Image processing failed."
+        )
+      );
+      return;
+    }
+
+    console.log("[UPLOAD] image normalized:", {
+      originalWidth: processed.originalWidth,
+      originalHeight: processed.originalHeight,
+      originalKB: Math.round(processed.originalSize / 1024),
+      finalWidth: processed.width,
+      finalHeight: processed.height,
+      finalKB: Math.round(processed.size / 1024),
+      qualityUsed: processed.qualityUsed,
+      wasResized: processed.wasResized,
+    });
+
+    if (preview) {
+      const previewUrl = URL.createObjectURL(processed.blob);
+      preview.onload = () => {
+        try {
+          URL.revokeObjectURL(previewUrl);
+        } catch { }
+      };
+      preview.src = previewUrl;
+      preview.style.display = "block";
+    }
+
+    if (auth.currentUser?.uid !== user.uid || input.files?.[0] !== file) return;
+
     // Safer filename (optional)
     const baseName = String(file.name || "upload").replace(/\.[^.]+$/, "");
-    const safeBaseName = baseName.replace(/[^\w.\-() ]+/g, "_");
-    const safeName = `${safeBaseName}.jpg`;
+    const safeBaseName = baseName.replace(/[^\w.\-() ]+/g, "_") || "upload";
+    const safeName = `${safeBaseName}-${processed.width}x${processed.height}.jpg`;
 
     const objectPath = `private/customer-img-upld/${user.uid}/${Date.now()}-${safeName}`;
 
@@ -5963,19 +7012,29 @@ if (preview) {
     // Visuals on
     const ui = getUploadProgressUI();
     ui.show();
-    ui.set(0, "Starting…");
+    ui.set(
+      0,
+      msiPeopleT_("people.upload.starting", "Starting…")
+    );
     setUploadSpinnerVisible(true);
 
     try {
       // Stream upload with progress
       await new Promise((resolve, reject) => {
-       // upload the normalized image, not the user’s original file.
-      const task = uploadBytesResumable(storageRef, processed.blob, { contentType: processed.mime });
+        // upload the normalized image, not the user’s original file.
+        const task = uploadBytesResumable(storageRef, processed.blob, { contentType: processed.mime });
 
         task.on("state_changed",
           snap => {
             const pct = Math.round(100 * snap.bytesTransferred / (snap.totalBytes || 1));
-            ui.set(pct, `Uploading… ${pct}%`);
+            ui.set(
+              pct,
+              msiPeopleT_(
+                "people.upload.uploading_progress",
+                "Uploading… {{percent}}%",
+                { percent: pct }
+              )
+            );
           },
           err => reject(err),
           () => resolve()
@@ -5985,8 +7044,25 @@ if (preview) {
       // Get the final URL
       const url = await getDownloadURL(storageRef);
 
+      if (auth.currentUser?.uid !== user.uid || input.files?.[0] !== file) return;
+
       // Persist for your later use (summary/modal/sheet)
       sessionStorage.setItem("uploadedImageUrl", url);
+
+      sessionStorage.setItem(
+        "uploadedImageMeta",
+        JSON.stringify({
+          width: processed.width,
+          height: processed.height,
+          size: processed.size,
+          mime: processed.mime,
+          originalWidth: processed.originalWidth,
+          originalHeight: processed.originalHeight,
+          originalSize: processed.originalSize,
+          qualityUsed: processed.qualityUsed,
+          wasResized: processed.wasResized,
+        })
+      );
 
       // Show preview
       if (preview) {
@@ -5994,11 +7070,19 @@ if (preview) {
         preview.style.display = "block";
       }
 
-      ui.set(100, "Uploaded ✓");
+      ui.set(
+        100,
+        msiPeopleT_("people.upload.uploaded", "Uploaded ✓")
+      );
     } catch (err) {
       console.log("UPLOAD uid=", user?.uid, "bucket=", storage.app?.options?.storageBucket, "path=", objectPath);
       console.error("[Upload] Failed:", err);
-      alert("Upload failed. Please try again.");
+      alert(
+        msiPeopleT_(
+          "people.upload.upload_failed",
+          "Upload failed. Please try again."
+        )
+      );
     } finally {
       // Always stop the small spinner and leave UI in a sane state
       setUploadSpinnerVisible(false);
@@ -6231,14 +7315,14 @@ function forceUsrUploadUiForEdit_() {
 
   const input = document.getElementById("fileInput");
 
-    if (input) {
-      input.disabled = false;
+  if (input) {
+    input.disabled = false;
 
-      // USR image is mandatory.
-      // Existing uploaded image satisfies the requirement.
-      // If the ticket has no existing image URL, the host must upload one.
-      input.required = !existingImageUrl;
-    }
+    // USR image is mandatory.
+    // Existing uploaded image satisfies the requirement.
+    // If the ticket has no existing image URL, the host must upload one.
+    input.required = !existingImageUrl;
+  }
 
   // Lock the original choice but preserve visual state.
   const yes = document.getElementById("radioUseImageYes_wed");

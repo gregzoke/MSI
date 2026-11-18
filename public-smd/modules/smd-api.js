@@ -1,6 +1,7 @@
 // public-smd/modules/smd-api.js
 
-import { auth } from "./firebase-init-smd.js";
+import { auth, appCheck } from "./firebase-init-smd.js";
+import { getToken as getAppCheckToken } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app-check.js";
 
 function getSmdFnBase() {
   const h = window.location.hostname;
@@ -24,6 +25,18 @@ function getSmdFnBase() {
   return "https://europe-west1-myspecialinvitation-1c8dd.cloudfunctions.net";
 }
 
+async function getAppCheckTokenSafe_() {
+  try {
+    if (!appCheck) return "";
+
+    const result = await getAppCheckToken(appCheck, false);
+    return result?.token || "";
+  } catch (err) {
+    console.warn("[SMD API] App Check token unavailable:", err);
+    return "";
+  }
+}
+
 async function getIdTokenOrThrow() {
   const user = auth.currentUser || window.smdUser;
 
@@ -35,12 +48,19 @@ async function getIdTokenOrThrow() {
 }
 
 async function postSmdPublicJson(functionName, payload = {}) {
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
+
   const url = `${getSmdFnBase()}/${functionName}`;
 
   const res = await fetch(url, {
     method: "POST",
     headers: {
-      "Content-Type": "application/json"
+      "Content-Type": "application/json",
+      "X-Firebase-AppCheck": appCheckToken,
     },
     body: JSON.stringify(payload)
   });
@@ -67,13 +87,20 @@ async function postSmdPublicJson(functionName, payload = {}) {
 
 export async function postSmdJson(functionName, payload) {
   const token = await getIdTokenOrThrow();
+  const appCheckToken = await getAppCheckTokenSafe_();
+
+  if (!appCheckToken) {
+    throw new Error("Secure validation is not ready. Please refresh and try again.");
+  }
+
   const url = `${getSmdFnBase()}/${functionName}`;
 
   const res = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`
+      Authorization: `Bearer ${token}`,
+      "X-Firebase-AppCheck": appCheckToken,
     },
     body: JSON.stringify(payload)
   });

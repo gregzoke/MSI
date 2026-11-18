@@ -119,3 +119,13 @@ Thumbs.db
 dist/
 .cache/
 
+
+runtimeconfig-backup-prod.json
+
+# Local tokens / generated credentials
+token.txt
+**/token.txt
+**/tokens.txt
+
+functions/oauth2-refresh-token-helper.js
+

@@ -51,6 +51,121 @@
         }
       ],
       "headers": [
+         {
+            "source": "/svcbook/**",
+            "headers": [
+              {
+                "key": "Cache-Control",
+                "value": "no-cache, no-store, must-revalidate"
+              },
+              {
+                "key": "Pragma",
+                "value": "no-cache"
+              },
+              {
+                "key": "Expires",
+                "value": "0"
+              }
+            ]
+          },
+
+        {
+          "source": "/locales/**",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "source": "**/*.html",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+
+        {
+          "source": "/htmltmplts/**",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+
+        {
+          "source": "/databases/tmplts-core-img-link.json",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
+        {
+          "source": "/TpltImages/**",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, max-age=0, must-revalidate"
+            }
+          ]
+        },
+
+        {
+          "source": "/maintenance-gate.js",
+          "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+            {
+              "key": "Pragma",
+              "value": "no-cache"
+            },
+            {
+              "key": "Expires",
+              "value": "0"
+            }
+          ]
+        },
         {
           "source": "/templates/template-picker.html",
           "headers": [
@@ -71,6 +186,12 @@
         {
           "source": "**/*.js",
           "headers": [
+
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+
             {
               "key": "Content-Security-Policy",
               "value": "default-src 'self'; script-src 'self' https://www.gstatic.com https://www.google.com; frame-src https://www.google.com"
@@ -93,9 +214,16 @@
             }
           ]
         },
+
+
         {
           "source": "**/*.css",
           "headers": [
+            {
+              "key": "Cache-Control",
+              "value": "no-cache, no-store, must-revalidate"
+            },
+
             {
               "key": "Pragma",
               "value": "no-cache"
@@ -277,9 +405,15 @@
   "storage": {
     "rules": "storage.rules"
   },
+
+  "database": {
+    "rules": "database.rules.json"
+  },
+
   "functions": {
     "source": "functions"
   },
+
   "emulators": {
     "hosting": {
       "port": 5002

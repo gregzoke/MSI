@@ -476,3 +476,67 @@ html[dir="rtl"] .smd-response-table td {
     font-size: 14px;
   }
 }
+/* :::::::::::::::Reguler CSS (above) ends here ::::::::::::::::::::::*/
+/* :::::::::::::::The one below is for SMD documentations only ::::::::::::::::::::::*/
+
+/* ============================================================
+   SAVE MY DATE - USER GUIDE SELECTOR
+   Isolated styles: do not affect existing SMD components
+   ============================================================ */
+
+.smd-guide-panel {
+  margin: 24px 0;
+  padding: 16px;
+  border: 1px solid #dde3ee;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.smd-guide-title {
+  margin-bottom: 12px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #172033;
+}
+
+.smd-guide-controls {
+  display: grid;
+  gap: 10px;
+}
+
+.smd-guide-controls label {
+  font-size: 14px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.smd-guide-select {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #172033;
+  font-size: 16px;
+}
+
+.smd-guide-btn {
+  width: 100%;
+  padding: 11px 16px;
+  border: none;
+  border-radius: 10px;
+  background: #334155;
+  color: #ffffff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.smd-guide-btn:hover {
+  opacity: 0.92;
+}
+
+.smd-guide-btn:focus-visible,
+.smd-guide-select:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
