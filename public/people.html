@@ -843,7 +843,10 @@ cb=googleTranslateElementInit">
 
   <div class="container">
 
-    <form id="customerForm" novalidate>
+    <style>#customerForm[data-msi-wait]{display:none!important}</style>
+    <div id="msiCreationNotice" role="status" dir="auto" class="alert alert-info text-center my-4">…</div>
+    <form id="customerForm" data-msi-wait inert novalidate>
+      <style>#customerForm[data-msi-choose-type] #sections { display:none !important; }</style>
       <!--This tells the browser to skip its native HTML5 validation, allowing JavaScript to control validation fully-->
       <center>
         <p style="text-align:center;">
@@ -857,7 +860,7 @@ cb=googleTranslateElementInit">
 
           <!-- Section 1: Basic Information -->
           <h5>Select Your Private Invitation Type</h5>
-          <select id="privateInvitations" class="form-select form-selec-PI">
+          <select id="privateInvitations" autocomplete="off" class="form-select form-selec-PI">
             <option selected value="">This selection will lock corporate invitation selection(below)</option>
             <option value="Wedding">Wedding</option>
             <option value="Birthday">Birthday</option>
@@ -873,7 +876,7 @@ cb=googleTranslateElementInit">
             <option value="Othrs">Others</option>
           </select>&nbsp; &nbsp;
           <h5>Select Your Corporate Invitation Type</h5>
-          <select id="corporateInvitations" class="form-select form-select-CI">
+          <select id="corporateInvitations" autocomplete="off" class="form-select form-select-CI">
             <option value="">This selection will lock private invitation selection(above)</option>
             <option value="Evnt">Event</option>
             <option value="Cnvtn">Convention</option>
@@ -937,7 +940,7 @@ cb=googleTranslateElementInit">
                     <!-- No -->
                     <div class="container p-5 my-5 bg-dark text-white"
                       class="form-check form-check-inline radio-option">
-                      <input class="form-check-input" type="radio" id="radioUseImageNo_wed" name="imageUpload_wed"
+                      <input class="form-check-input" type="radio" id="radioUseImageNo_wed" autocomplete="off" name="imageUpload_wed"
                         value="no" />
                       <label class="form-check-label d-flex align-items-center gap-0 mb-0" for="radioUseImageNo_wed">
                         <span>Use MySpecialInvitation<br>Template</span>&nbsp;
@@ -949,7 +952,7 @@ cb=googleTranslateElementInit">
                     <!-- Yes -->
                     <div class="container p-5 my-5 bg-dark text-white"
                       class="form-check form-check-inline radio-option">
-                      <input class="form-check-input" type="radio" id="radioUseImageYes_wed" name="imageUpload_wed"
+                      <input class="form-check-input" type="radio" id="radioUseImageYes_wed" autocomplete="off" name="imageUpload_wed"
                         value="yes" />
                       <label class="form-check-label d-flex align-items-center gap-0 mb-0" for="radioUseImageYes_wed">
                         <span>Use My Personal Image </span>&nbsp;
@@ -2109,7 +2112,7 @@ cb=googleTranslateElementInit">
                     <hr />
                     <div class="col-12">
                       <div class="form-check">
-                        <input class="form-check-input" type="checkbox" value="" id="tncCheckbox">
+                        <input class="form-check-input" type="checkbox" value="" id="tncCheckbox" style="border: 2px solid #e60707;">
                         <h6 style="color: rgba(217, 15, 15, 0.823);">*</h6>
                         <label class="form-check-label" for="tncCheckbox">
                           Agree to terms and conditions
@@ -2186,7 +2189,7 @@ cb=googleTranslateElementInit">
 
           <!-- 1) Firebase init (chooses PROD/DEV by hostname) -->
           <script type="module" src="/modules/firebase-init.js?v=2"></script>
-          <script type="module" src="/people.js?v=16"></script>
+          <script type="module" src="/people.js?v=msi-fresh-20261218"></script>
           <script type="module" src="/dist/form-section-utils.js?v=2"></script>
           <script type="module" src="/modules/storage-utils.js?v=2"></script>
 

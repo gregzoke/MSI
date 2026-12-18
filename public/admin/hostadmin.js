@@ -29,7 +29,7 @@ import {
 import { onAuthStateChanged, getIdToken } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import { getToken as getAppCheckToken } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app-check.js";
 
-console.log("[BUILD] hostadmin.js pdf-support-mobile-cleanup 2026-06-17 v4");
+console.log("[BUILD] hostadmin.js PDF package E 2026-12-05");
 
 
 /* ------------------------------ Config ---------------------------------- */
@@ -66,13 +66,22 @@ const REGION = "europe-west1";
 const PROJECT =
   location.hostname.includes("myspecialinvitation-dev") ? "myspecialinvitation-dev" : "myspecialinvitation-1c8dd";
 
-const START_PDF_V2_URL = `https://${REGION}-${PROJECT}.cloudfunctions.net/startPdfJobV2`;
+const START_PDF_V2_URL = `${FUNCTIONS_BASE}/startPdfJobV2`;
+const HOST_PDF_STATUS_URL = `${FUNCTIONS_BASE}/getPdfHostStatusV2`;
+const HOST_PDF_STATUS_POLL_MS = 30_000;
+const HOST_PDF_STATUS_VALID_MS = 45_000;
+let hostPdfStatus = null;
+let hostPdfStatusEpoch = 0;
+let hostPdfStatusTimer = null;
+let hostPdfStatusRequest = null;
+let hostPdfActionBusy = false;
 
 
 // Optional if you want status endpoint later:
 // const PDF_STATUS_V2_URL = "https://getpdfjobstatusv2-amhrwqn3ka-ew.a.run.app";
 
 let pdfUnsub = null; // RTDB listener unsubscribe
+let pdfWatcherGeneration = 0;
 let lastPdfSupportNoticeKey = ""; // prevents repeated administration notices
 
 
@@ -101,8 +110,8 @@ const el = {
   chipLifecycle: document.getElementById("chipLifecycle"),
   chipPdf: document.getElementById("chipPdf"),
 
-  lnkPdfLatest: document.getElementById("lnkPdfLatest"),
   lnkDriveFolder: document.getElementById("lnkDriveFolder"),
+  pdfDriveAccess: document.getElementById("pdfDriveAccess"),
 
   previewFrame: document.getElementById("previewFrame"),
 
@@ -383,6 +392,7 @@ function renderPdfReasonNote_(state) {
   ].includes(status);
 
   const shouldDisplay =
+    state?.showStatusNote === true ||
     state?.supportRequired === true ||
     (
       state?.enabled === false &&
@@ -398,10 +408,8 @@ function renderPdfReasonNote_(state) {
   }
 
   note.style.display = "block";
-  note.textContent =
-    state?.publicError ||
-    state?.title ||
-    "";
+  const message=state?.publicError || state?.title || "";
+  if (note.textContent!==message) note.textContent=message;
 
   note.className = "small";
   note.style.marginTop = "8px";
@@ -429,10 +437,10 @@ function setSaveNewsButtonState(mode = "idle") {
   if (!el.btnSaveNews) return;
 
   const states = {
-    idle:     { disabled: false, text: t("hostadmin.save_news", "Save News") },
-    saving:   { disabled: true,  text: t("hostadmin.saving", "Saving...") },
-    saved:    { disabled: true,  text: t("hostadmin.saved", "Saved") },
-    disabled: { disabled: true,  text: t("hostadmin.save_news", "Save News") },
+    idle: { disabled: false, text: t("hostadmin.save_news", "Save News") },
+    saving: { disabled: true, text: t("hostadmin.saving", "Saving...") },
+    saved: { disabled: true, text: t("hostadmin.saved", "Saved") },
+    disabled: { disabled: true, text: t("hostadmin.save_news", "Save News") },
   };
 
   const s = states[mode] || states.idle;
@@ -503,7 +511,101 @@ async function callStartPdfJobV2_(ticketId, opts = {}) {
   return j;
 }
 
+// B.4: status is an owner-only, read-only snapshot. Never read pdfJobs from the browser.
+function hasCurrentPdfJob_(ticket) {
+  const p=ticket?.pdf||{};
+  return !!p.latestJobId || !!p.zeroArtifactRestartClaim || p.artifactsConfirmed===true || Number(p.doneCount||0)>0 ||
+    !!p.drive?.ticketFolderId || !!p.drive?.ticketFolderLink || !!p.latestPdfLink || !!p.latestWebViewLink ||
+    ["ready","support_required"].includes(p.publicStatus) || ["requested","generating","running","queued","deferred","quota_wait","error","ready"].includes(String(p.status||"")) ||
+    ["queued","running","deferred","quota_wait","error","incomplete","done"].includes(String(p.jobStatus||""));
+}
+function freshHostPdfStatus_(ticket) {
+  const r=hostPdfStatus;
+  if (!r || r.ticketId!==activeTicketId || r.uid!==currentUser?.uid || r.jobId!==String(ticket?.pdf?.latestJobId||"") || r.mirrorUpdatedAt!==Number(ticket?.pdf?.updatedAt||0) || Date.now()-r.receivedAt>HOST_PDF_STATUS_VALID_MS) return null;
+  return r;
+}
+function resetHostPdfStatus_() {
+  hostPdfStatusEpoch++;
+  clearTimeout(hostPdfStatusTimer); hostPdfStatusTimer=null;
+  hostPdfStatusRequest?.abort(); hostPdfStatusRequest=null;
+  hostPdfStatus=null;
+}
+function scheduleHostPdfStatus_(delay=HOST_PDF_STATUS_POLL_MS) {
+  clearTimeout(hostPdfStatusTimer); hostPdfStatusTimer=null;
+  if (!currentUser || !activeTicketId || !activeTicket || activeTicket.ownerUid!==currentUser.uid || !hasCurrentPdfJob_(activeTicket) || pickVerifiedDriveFolderLink_(activeTicket) || getDeleted(activeTicket) || isExpired(activeTicket) || !["paid","gifted"].includes(getPaymentStatus(activeTicket))) return;
+  hostPdfStatusTimer=setTimeout(()=>{ void refreshHostPdfStatus_(); },delay);
+}
+// Package E: recover a missed listener update with a bounded owner-ticket read.
+// This is read-only and can never authorize a Resume action. Only a newer mirror
+// (or a fully verified ready mirror of the same job/version) may replace the local PDF state.
+async function catchUpHostPdfMirror_(tid, uid, same, signal) {
+  let timer;
+  try {
+    const fresh=await Promise.race([
+      loadTicketById(tid),
+      new Promise(resolve=>{ timer=setTimeout(()=>resolve(null),3000); })
+    ]);
+    if (!same() || signal.aborted || !fresh || fresh.ownerUid!==uid ||
+        getDeleted(fresh) || isExpired(fresh) || !["paid","gifted"].includes(getPaymentStatus(fresh)) ||
+        getGuestCount(fresh)!==getGuestCount(activeTicket) || getPdfQrQuantity(fresh)!==getPdfQrQuantity(activeTicket)) return false;
+    const before=activeTicket.pdf||{}, after=fresh.pdf||{};
+    const oldAt=Number(before.updatedAt||0), newAt=Number(after.updatedAt||0);
+    if (!after.latestJobId || !Number.isSafeInteger(newAt) || newAt<=0 || !Number.isSafeInteger(oldAt) || newAt<oldAt) return false;
+    if (newAt===oldAt && (after.latestJobId!==before.latestJobId || !pickVerifiedDriveFolderLink_(fresh) || pickVerifiedDriveFolderLink_(activeTicket))) return false;
+    // The full read is used to establish owner/payment/quantity scope; retain all
+    // unrelated local ticket/UI state and apply only its verified/newer PDF mirror.
+    activeTicket.pdf=after;
+    resetHostPdfStatus_();
+    applyPdfButtonState(activeTicket);
+    renderChips(activeTicket);
+    renderVerifiedDriveAccess_(activeTicket);
+    scheduleHostPdfStatus_(0);
+    return true;
+  } catch (_) {
+    // A failed/offline mirror read is not proof of completion; continue with status API.
+    return false;
+  } finally { clearTimeout(timer); }
+}
+async function refreshHostPdfStatus_() {
+  if (hostPdfStatusRequest || hostPdfActionBusy || !currentUser || !activeTicketId || !activeTicket || activeTicket.ownerUid!==currentUser.uid || getDeleted(activeTicket) || isExpired(activeTicket) || !["paid","gifted"].includes(getPaymentStatus(activeTicket)) || !hasCurrentPdfJob_(activeTicket) || pickVerifiedDriveFolderLink_(activeTicket)) { scheduleHostPdfStatus_(); return; }
+  const epoch=hostPdfStatusEpoch, uid=currentUser.uid, tid=activeTicketId, jid=String(activeTicket.pdf?.latestJobId||""), mirrorUpdatedAt=Number(activeTicket.pdf?.updatedAt||0);
+  const selected=activeTicket;
+  const controller=new AbortController(); hostPdfStatusRequest=controller;
+  let timeout;
+  const timeoutPromise=new Promise((_,reject)=>{timeout=setTimeout(()=>{controller.abort();reject(new Error("Status timeout"));},20_000);});
+  const same=()=>epoch===hostPdfStatusEpoch && currentUser?.uid===uid && activeTicketId===tid && activeTicket===selected && activeTicket.ownerUid===uid && !getDeleted(activeTicket) && !isExpired(activeTicket) && ["paid","gifted"].includes(getPaymentStatus(activeTicket)) && String(activeTicket?.pdf?.latestJobId||"")===jid && Number(activeTicket?.pdf?.updatedAt||0)===mirrorUpdatedAt;
+  try {
+    const work=async()=>{
+      if (await catchUpHostPdfMirror_(tid,uid,same,controller.signal)) return null;
+      if (!same() || controller.signal.aborted) return null;
+      const idToken=await currentUser.getIdToken(), appCheckToken=await getAppCheckTokenSafe_();
+      if (!same() || !appCheckToken || controller.signal.aborted) throw new Error("Status unavailable");
+      const response=await fetch(HOST_PDF_STATUS_URL,{method:"POST",cache:"no-store",signal:controller.signal,
+        headers:{"Content-Type":"application/json","Authorization":`Bearer ${idToken}`,"X-Firebase-AppCheck":appCheckToken},body:JSON.stringify({ticketId:tid})});
+      return {response,r:await response.json()};
+    };
+    const result=await Promise.race([work(),timeoutPromise]);
+    if (!result || !same() || controller.signal.aborted) return;
+    const {response,r}=result;
+    if (!response.ok || r?.ok!==true || r.ticketId!==tid || String(r.jobId||"")!==jid ||
+        !["busy","scheduled","quota_wait","deferred","resume","cooldown","delayed","review","terminal","verifying"].includes(r.state) ||
+        (r.canResume===true && (r.state!=="resume" || !/^[0-9a-f]{32}$/.test(r.operationId||"")))) {
+      const allowedCodes=["authentication_required","invalid_ticket","ticket_not_found","ticket_unavailable","pdf_host_state_changed","pdf_status_unavailable","method_not_allowed"];
+      console.warn("[HOSTADMIN] PDF status unavailable", {httpStatus:response.status||0,code:allowedCodes.includes(r?.code)?r.code:"unexpected_response"});
+      throw new Error("Status unavailable");
+    }
+    hostPdfStatus={...r,jobId:jid,uid,mirrorUpdatedAt,receivedAt:Date.now()};
+  } catch(e) {
+    if (same()) hostPdfStatus={ticketId:tid,jobId:jid,uid,mirrorUpdatedAt,state:"unavailable",canResume:false,receivedAt:Date.now()};
+  } finally {
+    clearTimeout(timeout);
+    if (hostPdfStatusRequest===controller) hostPdfStatusRequest=null;
+    if (epoch===hostPdfStatusEpoch && currentUser?.uid===uid && activeTicketId===tid && activeTicket) { applyPdfButtonState(activeTicket); renderChips(activeTicket); renderVerifiedDriveAccess_(activeTicket); scheduleHostPdfStatus_(); }
+  }
+}
 function detachPdfWatcher_() {
+  pdfWatcherGeneration++;
+  resetHostPdfStatus_();
   if (pdfUnsub) { pdfUnsub(); pdfUnsub = null; }
 }
 
@@ -511,16 +613,30 @@ function attachPdfWatcher_(ticketId) {
   detachPdfWatcher_();
 
   const pdfRef = ref(db, `tickets/${ticketId}/pdf`);
+  const generation=pdfWatcherGeneration, uid=currentUser?.uid;
+  const stillSelected=()=>generation===pdfWatcherGeneration && !!uid && currentUser?.uid===uid && activeTicketId===ticketId && activeTicket?.ownerUid===uid;
 
   pdfUnsub = onValue(pdfRef, (snap) => {
+    if (!stillSelected()) return;
     const pdf = snap.val() || {};
+    const localAt=Number(activeTicket.pdf?.updatedAt||0), incomingAt=Number(pdf.updatedAt||0);
+    // Ignore a stale positive-version listener snapshot after an owner-read catch-up.
+    if (incomingAt>0 && localAt>incomingAt) return;
 
     // Keep activeTicket synced so existing render logic works if you call renderChips()
     if (activeTicket && activeTicketId === ticketId) {
+      const before=activeTicket.pdf||{};
+      // Invalidate a status snapshot when the mirror changes. Avoid frequent
+      // requests for repeated identical listener snapshots.
+      const changed=["latestJobId","status","jobStatus","publicStatus","updatedAt","nextRunAt","doneCount","errorCount","requestedCount","missingPdfCount","artifactsConfirmed","driveReconciled","readyAt","lastClientStartAt","folderIdUsed","canRetry"].some(k=>before[k]!==pdf[k]) ||
+        ["shareVerified","ticketFolderId","ticketFolderLink"].some(k=>before.drive?.[k]!==pdf.drive?.[k]) ||
+        Boolean(before.zeroArtifactRestartClaim)!==Boolean(pdf.zeroArtifactRestartClaim);
+      if (changed) resetHostPdfStatus_();
       activeTicket.pdf = pdf;
       applyPdfButtonState(activeTicket);
+      if (changed || (!hostPdfStatus && !hostPdfStatusRequest && !hostPdfStatusTimer)) scheduleHostPdfStatus_(500);
 
-      if (isPdfSupportRequired_(activeTicket)) {
+      if (isPdfSupportRequired_(activeTicket) && pdf.supportNotification?.state==="sent") {
         const noticeKey =
           `${ticketId}:${getPdfSupportCode_(activeTicket) || pdf.latestJobId || pdf.updatedAt || "support_required"}`;
 
@@ -536,46 +652,17 @@ function attachPdfWatcher_(ticketId) {
       }
     }
 
-    // Status + counters
-    const status = String(pdf.status || "not_started").toLowerCase();
-    const done = Number(pdf.doneCount || 0);
-    const req = Number(pdf.requestedCount || 0);
-    const nextRunAt = Number(pdf.nextRunAt || 0);
+    // Ignore stale updates from a previously selected ticket.
+    if (!activeTicket || activeTicketId !== ticketId) return;
 
-    // Chip text
-     renderChips(activeTicket);
-
-    // Folder link (support both shapes)
-    const folderLink =
-      pdf?.drive?.ticketFolderLink ||
-      pdf?.driveFolderLink ||
-      null;
-
-    if (el.lnkDriveFolder) {
-      if (folderLink) {
-        el.lnkDriveFolder.href = folderLink;
-        el.lnkDriveFolder.style.display = "";
-      } else {
-        el.lnkDriveFolder.style.display = "none";
-      }
-    }
-
-    // Optional “latest PDF” link (only if you store it on ticket/pdf)
-    const latestPdfLink =
-      pdf?.latestPdfLink ||
-      pdf?.latestWebViewLink ||
-      null;
-
-    if (el.lnkPdfLatest) {
-      if (latestPdfLink) {
-        el.lnkPdfLatest.href = latestPdfLink;
-        el.lnkPdfLatest.style.display = "";
-      } else {
-        // keep hidden unless you really have a file link
-        el.lnkPdfLatest.style.display = "none";
-      }
-    }
+    renderChips(activeTicket);
+    renderVerifiedDriveAccess_(activeTicket);
+  }, () => {
+    if (!stillSelected()) return;
+    resetHostPdfStatus_();
+    if (activeTicket) { applyPdfButtonState(activeTicket); renderChips(activeTicket); renderVerifiedDriveAccess_(activeTicket); scheduleHostPdfStatus_(); }
   });
+  scheduleHostPdfStatus_(0);
 }
 
 
@@ -771,6 +858,36 @@ function hasPurchasedPdfQr(ticket) {
 }
 
 
+function isZeroArtifactRestartCandidate_(ticket) {
+  const pdf = ticket?.pdf || {};
+
+  const status = String(pdf.status || "").toLowerCase();
+  const jobStatus = String(pdf.jobStatus || "").toLowerCase();
+
+  const requested = Number(pdf.requestedCount || 0);
+  const completed = Number(pdf.doneCount || 0);
+  const errors = Number(pdf.errorCount || 0);
+  const verified = Number(pdf.driveVerifiedCount || 0);
+
+  return (
+    status === "error" &&
+    ["error", "incomplete"].includes(jobStatus) &&
+    requested > 0 &&
+    completed === 0 &&
+    errors === requested &&
+    verified === 0 &&
+    pdf.artifactsConfirmed !== true &&
+    !pdf.zeroArtifactRestartClaim &&
+    !!String(pdf.latestJobId || "").trim() &&
+    !String(pdf.drive?.ticketFolderId || "").trim() &&
+    !String(pdf.drive?.ticketFolderLink || "").trim() &&
+    !String(pdf.folderIdUsed || "").trim() &&
+    !String(pdf.folderLinkUsed || "").trim() &&
+    !(Array.isArray(pdf.candidateFolderIds) &&
+      pdf.candidateFolderIds.length > 0)
+  );
+}
+
 function isPdfSupportRequired_(ticketOrPdf) {
   const pdf =
     ticketOrPdf && ticketOrPdf.pdf && typeof ticketOrPdf.pdf === "object"
@@ -804,17 +921,32 @@ function getPdfPublicSupportMessage_(ticketOrPdf) {
 
   const supportCode = getPdfSupportCode_(pdf);
 
-  const message = t(
-    "hostadmin.pdf.missing_repair_available_message",
-    "PDF generation could not be completed. Use Retry missing PDFs to regenerate only files that are still absent. Existing PDFs will remain unchanged."
-  );
+  const zeroArtifactCandidate =
+    ticketOrPdf?.pdf
+      ? isZeroArtifactRestartCandidate_(ticketOrPdf)
+      : false;
+
+  const folderCandidate = !pdf.zeroArtifactRestartClaim && !!String(pdf.drive?.ticketFolderId || pdf.folderIdUsed || "").trim();
+  const message = zeroArtifactCandidate
+    ? t(
+      "hostadmin.pdf.zero_restart_available_message",
+      "The previous PDF job failed without confirmed files. " +
+      "You may request a restart. The server must first " +
+      "verify that no ticket folder or PDF artifacts exist."
+    )
+    : folderCandidate ? t(
+      "hostadmin.pdf.missing_repair_available_message",
+      "PDF generation could not be completed. If a verified ticket folder exists, use Retry missing PDFs. Otherwise, administration review may be required."
+    ) : pdf.supportNotification?.state==="sent"
+      ? t("hostadmin.pdf.e_support_notified","PDF generation could not be completed. Our administration team has been notified. Please do not start another job or make another payment. If you need assistance, contact support@myspecialinvitation.com with your reference.")
+      : t("hostadmin.pdf.b4_review_title","PDF generation needs assistance. Please do not start a new job or make another payment. Contact support@myspecialinvitation.com with your invitation reference.");
 
   const reference = supportCode
     ? t(
-        "hostadmin.pdf.support_reference",
-        "Reference: {{supportCode}}.",
-        { supportCode }
-      )
+      "hostadmin.pdf.support_reference",
+      "Reference: {{supportCode}}.",
+      { supportCode }
+    )
     : "";
 
   return [message, reference].filter(Boolean).join(" ");
@@ -931,9 +1063,9 @@ function computePaymentUiState(ticket) {
 
   return {
     enabled: true,
-   // label: t("hostadmin.payment.pay_amount", "Pay {{amount}}", { amount: formatPaymentAmount(ticket) }),
-   label: t("hostadmin.payment.pay_amount", "Go to payment", { amount: formatPaymentAmount(ticket) }),
-   title: t("hostadmin.payment.open_form_title", "Open payment form."),
+    // label: t("hostadmin.payment.pay_amount", "Pay {{amount}}", { amount: formatPaymentAmount(ticket) }),
+    label: t("hostadmin.payment.pay_amount", "Go to payment", { amount: formatPaymentAmount(ticket) }),
+    title: t("hostadmin.payment.open_form_title", "Open payment form."),
     payment,
     amount,
     currency,
@@ -971,31 +1103,74 @@ function getInvitationToken(ticket) {
   return ticket?.access?.invitationToken || null;
 }
 
-function pickLatestPdfLink(ticket) {
-  // Based on your RTDB export shape: tickets/{ticketId}/pdf/items[] with drive links :contentReference[oaicite:4]{index=4}
-  const pdf = ticket?.pdf || null;
-  if (!pdf || typeof pdf !== "object") return null;
+function pickVerifiedDriveFolderLink_(ticket) {
+  const pdf = ticket?.pdf || {};
+  if (getDeleted(ticket) || isExpired(ticket)) return null;
 
-  // Prefer explicit preview if present
-  const preview = pdf.preview || null;
-  if (preview?.driveWebViewLink) return preview.driveWebViewLink;
+  if (
+    String(pdf.status || "").toLowerCase() !== "ready" ||
+    String(pdf.jobStatus || "").toLowerCase() !== "done" ||
+    pdf.artifactsConfirmed !== true ||
+    pdf.driveReconciled !== true ||
+    pdf.drive?.shareVerified !== true ||
+    !String(pdf.latestJobId || "").trim() ||
+    Number(pdf.requestedCount || 0) <= 0 ||
+    Number(pdf.doneCount || 0) !== Number(pdf.requestedCount || 0) ||
+    Number(pdf.errorCount || 0) !== 0 ||
+    Number(pdf.missingPdfCount || 0) !== 0
+  ) return null;
 
-  // Otherwise use most recent item
-  const items = Array.isArray(pdf.items) ? pdf.items : [];
-  if (items.length > 0) {
-    // pick the newest by createdAt if present
-    const sorted = [...items].sort((x, y) => (y?.createdAt || 0) - (x?.createdAt || 0));
-    const it = sorted[0] || null;
-    return it?.driveWebViewLink || it?.driveWebContentLink || null;
+  // A newer job must invalidate access to the old ready folder.
+  const readyAt = Number(pdf.readyAt || 0);
+  const lastStart = Number(pdf.lastClientStartAt || 0);
+  if (lastStart > 0 && (readyAt <= 0 || readyAt < lastStart)) return null;
+
+  const folderId = String(pdf.drive?.ticketFolderId || "").trim();
+  const reconciledId = String(pdf.folderIdUsed || "").trim();
+  if (!folderId || (reconciledId && reconciledId !== folderId)) return null;
+
+  try {
+    const url = new URL(String(pdf.drive?.ticketFolderLink || ""));
+    if (url.protocol !== "https:" || url.hostname !== "drive.google.com") return null;
+    if (url.pathname !== `/drive/folders/${encodeURIComponent(folderId)}`) return null;
+    return url.href;
+  } catch {
+    return null;
   }
-
-  return null;
 }
 
-function pickDriveFolderLink(ticket) {
-  const pdf = ticket?.pdf || null;
-  const drive = pdf?.drive || null;
-  return drive?.ticketFolderLink || null;
+function renderVerifiedDriveAccess_(ticket) {
+  const href = pickVerifiedDriveFolderLink_(ticket);
+  if (el.pdfDriveAccess) el.pdfDriveAccess.style.display = href ? "" : "none";
+  if (!el.lnkDriveFolder) return;
+
+  // Clear the old URL whenever switching tickets or PDF state changes.
+  if (!href) {
+    el.lnkDriveFolder.removeAttribute("href");
+    return;
+  }
+  el.lnkDriveFolder.href = href;
+  el.lnkDriveFolder.textContent = t("hostadmin.pdf_drive.open", "Open PDF folder in Google Drive");
+
+  const visitorNotice=document.getElementById("pdfDriveVisitorNotice");
+  if (visitorNotice) visitorNotice.textContent=t("hostadmin.pdf_drive.if_requested", "If you do not have a Google Account") + ": " + t("hostadmin.pdf_drive.follow", "Find the separate Google Drive sharing email sent to your purchase address. Use the original email if access was granted earlier.");
+  const help = [
+    ["pdfDriveHelpTitle", "hostadmin.pdf_drive.help_title", "Secure access to your PDFs"],
+    ["pdfDriveHelpIntro", "hostadmin.pdf_drive.intro", "Your PDF folder is restricted to your purchase email, with view and download access only. Download your PDFs and share the files with your guests, not the Drive link."],
+    ["pdfDriveHelpEmail", "hostadmin.pdf_drive.email", "If you have a Google Account, sign in with your purchase email and open the PDF folder link."],
+    ["pdfDriveHelpIf", "hostadmin.pdf_drive.if_requested", "If you do not have a Google Account"],
+    ["pdfDriveHelpFollow", "hostadmin.pdf_drive.follow", "Find the separate Google Drive sharing email sent to your purchase address. Use the original email if access was granted earlier."],
+    ["pdfDriveHelpWrong", "hostadmin.pdf_drive.wrong_account", "Open that email and follow Google’s verification instructions using the same address."],
+    ["pdfDriveHelpAnother", "hostadmin.pdf_drive.another_way", "Enter the code Google emails you, then open the PDF folder in the same verified browser session."],
+    ["pdfDriveHelpNoGmail", "hostadmin.pdf_drive.no_gmail", "You do not need to create a Google Account or a Gmail address."],
+    ["pdfDriveHelpIncognito", "hostadmin.pdf_drive.incognito", "If you cannot find the Google sharing invitation, check your Spam, Junk, Social, Promotions and other email folders."],
+    ["pdfDriveHelpSupport", "hostadmin.pdf_drive.support", "If you have difficulty accessing your documents, contact support@myspecialinvitation.com in English and quote your invitation reference."],
+    ["pdfDriveHelpSecurity", "hostadmin.pdf_drive.security", "Keep the original sharing email to verify again when needed. Google visitor sessions last seven days."],
+  ];
+  for (const [id, key, fallback] of help) {
+    const node = document.getElementById(id);
+    if (node) node.textContent = t(key, fallback);
+  }
 }
 
 function renderChips(ticket) {
@@ -1007,7 +1182,7 @@ function renderChips(ticket) {
   if (el.chipPayment) {
     el.chipPayment.className = "chip";
     el.chipPayment.textContent = t("hostadmin.chip.payment", "Payment: {{status}}", { status: tStatus("payment", payment || "—") });
-    if (payment === "paid") el.chipPayment.classList.add("ok");
+    if (["paid","gifted"].includes(payment)) el.chipPayment.classList.add("ok");
     else el.chipPayment.classList.add("warn");
   }
 
@@ -1031,47 +1206,19 @@ function renderChips(ticket) {
   }
 
 
-  // PDF chip
-    const pdfStatus = safeStr(ticket?.pdf?.status || "not_started").toLowerCase();
-    const jobStatus = safeStr(ticket?.pdf?.jobStatus || "").toLowerCase();
-    const supportRequired = isPdfSupportRequired_(ticket);
-    const requestedCount = Number(ticket?.pdf?.requestedCount || 0);
-    const doneCount = Number(ticket?.pdf?.doneCount || 0);
-    const errorCount = Number(ticket?.pdf?.errorCount || 0);
-    const itemsCount = Array.isArray(ticket?.pdf?.items) ? ticket.pdf.items.length : 0;
-    const hasFolderLink = !!String(ticket?.pdf?.drive?.ticketFolderLink || "").trim();
+  // PDF chip and action use the same verified status, never a conflicting mirror label.
+  if (el.chipPdf) {
+    const state=computePdfUiState(ticket);
+    el.chipPdf.className="chip";
+    const label=state.pdfReallyReady ? tStatus("pdf","ready") :
+      state.hostStatusLabel || (state.supportRequired?t("hostadmin.status.pdf.administration_review","administration review"):tStatus("pdf",state.pdfStatus));
+    el.chipPdf.textContent=t("hostadmin.chip.pdf","PDF: {{status}}",{status:label});
+    if (state.pdfReallyReady) el.chipPdf.classList.add("ok");
+    else if (state.supportRequired || state.hostStatusState==="review") el.chipPdf.classList.add("danger");
+    else if (hasCurrentPdfJob_(ticket)) el.chipPdf.classList.add("warn");
+  }
 
-    const pdfReallyReady =
-      pdfStatus === "ready" &&
-      jobStatus === "done" &&
-      requestedCount > 0 &&
-      doneCount >= requestedCount &&
-      errorCount === 0 &&
-      (itemsCount > 0 || hasFolderLink);
-
-    if (el.chipPdf) {
-      el.chipPdf.className = "chip";
-
-      if (supportRequired) {
-        el.chipPdf.textContent = t(
-          "hostadmin.chip.pdf",
-          "PDF: {{status}}",
-          { status: t("hostadmin.status.pdf.administration_review", "administration review") }
-        );
-        el.chipPdf.classList.add("danger");
-      } else if (pdfStatus === "ready" && !pdfReallyReady) {
-        el.chipPdf.textContent = t("hostadmin.chip.pdf", "PDF: {{status}}", { status: t("hostadmin.status.pdf.verifying", "verifying") });
-        el.chipPdf.classList.add("warn");
-      } else {
-        el.chipPdf.textContent = t("hostadmin.chip.pdf", "PDF: {{status}}", { status: tStatus("pdf", pdfStatus || "not_started") });
-        if (pdfReallyReady) el.chipPdf.classList.add("ok");
-        else if (["generating", "requested", "running", "queued", "deferred", "quota_wait"].includes(pdfStatus)) {
-          el.chipPdf.classList.add("warn");
-        }
-      }
-    }
-
-    }
+}
 
 function renderOverview(ticketId, ticket) {
   const invitationType = safeStr(ticket?.invitationType || ticket?.form?.type || "—");
@@ -1110,22 +1257,8 @@ function renderOverview(ticketId, ticket) {
     el.previewFrame.removeAttribute("src");
   }
 
-  // PDF links
-  const pdfLink = pickLatestPdfLink(ticket);
-  if (pdfLink && el.lnkPdfLatest) {
-    el.lnkPdfLatest.href = pdfLink;
-    el.lnkPdfLatest.style.display = "";
-  } else if (el.lnkPdfLatest) {
-    el.lnkPdfLatest.style.display = "none";
-  }
-
-  const folderLink = pickDriveFolderLink(ticket);
-  if (folderLink && el.lnkDriveFolder) {
-    el.lnkDriveFolder.href = folderLink;
-    el.lnkDriveFolder.style.display = "";
-  } else if (el.lnkDriveFolder) {
-    el.lnkDriveFolder.style.display = "none";
-  }
+  // The same verified-only folder access policy applies on initial render.
+  renderVerifiedDriveAccess_(ticket);
 
   renderChips(ticket);
 
@@ -1323,18 +1456,42 @@ function buildViewerUrl(ticketId, ticket) {
 I also fixed a small UI bug: you were only adding ok/warn classes 
 and never removing the previous one; now it resets cleanly.
 */
+function hostPdfStatusPresentation_(r) {
+  const automatic=r?.automaticRecoveryEnabled===true;
+  const map={
+    busy:["generating","Generating…","generating_title","PDF generation is in progress."],
+    scheduled:["b4_scheduled","Scheduled for continuation","b4_scheduled_title","Your PDF generation is scheduled to continue automatically. No action is required. You may close this page."],
+    deferred:["b4_scheduled","Scheduled for continuation","b4_scheduled_title","Your PDF generation is scheduled to continue automatically. No action is required. You may close this page."],
+    quota_wait:["b4_quota","Waiting for processing capacity","b4_quota_title","Your PDF generation will continue when processing capacity becomes available. You may close this page."],
+    resume:["resume","Resume PDF Generation","b4_resume_title","PDF generation was temporarily interrupted. Your completed PDFs are protected. Select Resume PDF Generation to continue the existing job at no additional cost, subject to a safety check."],
+    cooldown:[automatic?"b4_recovery_pending":"b4_delayed",automatic?"Automatic recovery pending":"Continuation delayed","b4_wait_title","The next processing step has not been confirmed. We will check again while this page is open. Please do not start another job."],
+    delayed:["b4_delayed","Continuation delayed","b4_wait_title","The next processing step has not been confirmed. We will check again while this page is open. Please do not start another job."],
+    review:["b4_review","Administration review required","b4_review_title","PDF generation needs assistance. Please do not start a new job or make another payment. Contact support@myspecialinvitation.com with your invitation reference."],
+    verifying:["verifying","PDF Verifying…","verifying_title","PDF generation is being verified. The folder will be available when verification is complete."],
+    unavailable:["b4_unavailable","PDF status unavailable","b4_unavailable_title","The current PDF status could not be checked. We will check again automatically while this page is open. Please do not start another job."],
+    checking:["b4_checking","Checking PDF status…","b4_checking_title","Checking the current PDF job before offering any continuation action."]
+  };
+  const state=r?.state||"checking", v=map[state]||map.review;
+  const label=t(`hostadmin.pdf.${v[0]}`,v[1]);
+  let title=t(`hostadmin.pdf.${v[2]}`,v[3]);
+  const chipLabel=state==="resume"&&automatic?t("hostadmin.pdf.b4_recovery_pending","Automatic recovery pending"):label;
+  if (state==="resume"&&automatic) title+=` ${t("hostadmin.pdf.b4_auto_hint","Automatic scheduling recovery is enabled. You can also request continuation now.")}`;
+  if (["scheduled","deferred","quota_wait"].includes(state) && Number(r?.nextRunAt||0)>Date.now())
+    title+=` ${t("hostadmin.pdf.paused_until","Next scheduled attempt: {{date}}.",{date:fmtDateTime(r.nextRunAt)})}`;
+  return {state,label,chipLabel,title,enabled:state==="resume"&&r?.canResume===true};
+}
+
 function computePdfUiState(ticket) {
   const deleted = getDeleted(ticket);
   const expired = isExpired(ticket);
 
-   const guestCount = getGuestCount(ticket);
+  const guestCount = getGuestCount(ticket);
   const pdfQrQuantity = getPdfQrQuantity(ticket);
 
   const payment = String(ticket?.access?.paymentStatus || "pending").toLowerCase().trim();
   const isPaid = payment === "paid" || payment === "gifted";
 
-  el.chipPayment.classList.remove("ok", "warn");
-  el.chipPayment.classList.add(isPaid ? "ok" : "warn");
+
 
   const pdfStatus = String(ticket?.pdf?.status || "not_started").toLowerCase();
   const jobStatus = String(ticket?.pdf?.jobStatus || "").toLowerCase();
@@ -1345,16 +1502,9 @@ function computePdfUiState(ticket) {
   const requestedCount = Number(ticket?.pdf?.requestedCount || 0);
   const doneCount = Number(ticket?.pdf?.doneCount || 0);
   const errorCount = Number(ticket?.pdf?.errorCount || 0);
-  const itemsCount = Array.isArray(ticket?.pdf?.items) ? ticket.pdf.items.length : 0;
-  const hasFolderLink = !!String(ticket?.pdf?.drive?.ticketFolderLink || "").trim();
-
-  const pdfReallyReady =
-  pdfStatus === "ready" &&
-  jobStatus === "done" &&
-  requestedCount > 0 &&
-  doneCount >= requestedCount &&
-  errorCount === 0 &&
-  (itemsCount > 0 || hasFolderLink);
+  const pdfReallyReady = Boolean(pickVerifiedDriveFolderLink_(ticket));
+  const authoritative=freshHostPdfStatus_(ticket);
+  let hostStatusState="", hostStatusLabel="", showStatusNote=false, action="generate";
 
   const readyAt = Number(ticket?.pdf?.readyAt || 0);
   const lastClientStartAt = Number(ticket?.pdf?.lastClientStartAt || 0);
@@ -1377,15 +1527,6 @@ function computePdfUiState(ticket) {
     enabled = false;
     label = t("hostadmin.pdf.expired", "Expired");
     title = t("hostadmin.pdf.expired_title", "This ticket has expired. PDFs cannot be generated.");
-  } else if (supportRequired) {
-    // ADD — The backend performs a fresh Drive reconciliation and reopens
-    // only verified missing indexes. Existing PDFs are not regenerated.
-    enabled = true;
-    label = t("hostadmin.pdf.retry_missing", "Retry missing PDFs");
-    title = t(
-      "hostadmin.pdf.retry_missing_title",
-      "Retry only the PDFs that are still missing. Existing PDFs will remain unchanged."
-    );
   } else if (pdfQrQuantity <= 0) {
     enabled = false;
     label = t("hostadmin.pdf.not_purchased", "PDF/QR not purchased");
@@ -1394,61 +1535,77 @@ function computePdfUiState(ticket) {
     enabled = false;
     label = t("hostadmin.pdf.no_invitees", "No invitees");
     title = t("hostadmin.pdf.no_invitees_title", "Add invitee names before generating personalized PDFs.");
-} else if (guestCount !== pdfQrQuantity) {
-  enabled = false;
-  label = t("hostadmin.pdf.quantity_mismatch", "Quantity mismatch");
-  title = t(
-    "hostadmin.pdf.quantity_mismatch_title",
-    "PDF/QR tickets purchased: {{pdfQrQuantity}}. Guest names entered: {{guestCount}}. For now, these numbers must match before PDFs can be generated.",
-    { pdfQrQuantity, guestCount }
-  );
-} else if (!isPaid) {
+  } else if (guestCount !== pdfQrQuantity) {
+    enabled = false;
+    label = t("hostadmin.pdf.quantity_mismatch", "Quantity mismatch");
+    title = t(
+      "hostadmin.pdf.quantity_mismatch_title",
+      "PDF/QR tickets purchased: {{pdfQrQuantity}}. Guest names entered: {{guestCount}}. For now, these numbers must match before PDFs can be generated.",
+      { pdfQrQuantity, guestCount }
+    );
+  } else if (!isPaid) {
     enabled = false;
     title = t("hostadmin.pdf.payment_required_title", "Payment required before final PDFs.");
-  } else if (pdfStatus === "ready" && !pdfReallyReady) {
-    enabled = false;
-    label = t("hostadmin.pdf.verifying", "PDF Verifying…");
-    title = t("hostadmin.pdf.verifying_title", "PDF status is inconsistent. Generated files were not confirmed yet.");
-} else if (pdfReallyReady) {
-  enabled = false;
-  label = t("hostadmin.pdf.ready", "PDF Ready");
-  title = freshReady
-    ? t("hostadmin.pdf.ready_for_ticket", "PDFs are ready for this ticket.")
-    : t("hostadmin.pdf.already_generated", "PDFs were already generated for this ticket.");
-} else if (["requested", "generating", "running"].includes(pdfStatus)) {
-    enabled = false;
-    label = t("hostadmin.pdf.generating", "Generating…");
-    title = t("hostadmin.pdf.generating_title", "PDF generation is in progress.");
-  } else if (["quota_wait", "deferred", "queued"].includes(pdfStatus) || ["quota_wait", "deferred", "queued", "running"].includes(jobStatus)) {
-    enabled = true;
-    label = t("hostadmin.pdf.resume", "Resume PDFs");
-    title = nextRunAt
-      ? t("hostadmin.pdf.paused_until", "Paused until {{date}}", { date: fmtDateTime(nextRunAt) })
-      : t("hostadmin.pdf.paused_or_queued", "Paused or queued—click to resume.");
+  } else if (pdfReallyReady) {
+    enabled=false; action="none";
+    label=t("hostadmin.pdf.ready","PDF Ready");
+    title=freshReady?t("hostadmin.pdf.ready_for_ticket","PDFs are ready for this ticket."):t("hostadmin.pdf.already_generated","PDFs were already generated for this ticket.");
+  } else if (hasCurrentPdfJob_(ticket)) {
+    action="none";
+    const r=authoritative;
+    if (supportRequired && r?.state==="terminal") {
+      const p=ticket.pdf||{};
+      const zero=isZeroArtifactRestartCandidate_(ticket);
+      // A folder reference is only a candidate, not a verified Drive inventory.
+      // The explicit repair request still performs its full server-side checks.
+      const folder=!!String(p.drive?.ticketFolderId||p.folderIdUsed||"").trim();
+      if (zero) {
+        enabled=true; action="restart";
+        label=t("hostadmin.pdf.restart_zero","Restart failed PDF generation");
+        title=t("hostadmin.pdf.restart_zero_title","The previous job failed without confirmed PDFs. The server will verify that no ticket folder exists before permitting a new job.");
+      } else if (!p.zeroArtifactRestartClaim && folder) {
+        enabled=true; action="repair";
+        label=t("hostadmin.pdf.retry_missing","Retry missing PDFs");
+        title=t("hostadmin.pdf.retry_missing_title","Check the existing Drive folder and regenerate only confirmed missing PDFs.");
+      } else {
+        const v=hostPdfStatusPresentation_({state:"review"}); enabled=false;label=v.label;title=v.title;
+      }
+      hostStatusState="review";hostStatusLabel=t("hostadmin.pdf.b4_review","Administration review required");showStatusNote=true;
+    } else {
+      const v=hostPdfStatusPresentation_(r);
+      enabled=v.enabled;label=v.label;title=v.title;hostStatusState=v.state;hostStatusLabel=v.chipLabel;showStatusNote=true;
+      if (enabled) action="resume";
+    }
   }
+  if (showStatusNote && supportRequired && action==="none" && hostStatusState==="review" && ticket?.pdf?.supportNotification?.state==="sent") title=t("hostadmin.pdf.e_support_notified","PDF generation could not be completed. Our administration team has been notified. Please do not start another job or make another payment. If you need assistance, contact support@myspecialinvitation.com with your reference.");
+  if (showStatusNote && supportRequired && supportCode) title+=` ${t("hostadmin.pdf.support_reference","Reference: {{supportCode}}.",{supportCode})}`;
+  if (hostPdfActionBusy || !currentUser || !ticket || ticket!==activeTicket || ticket.ownerUid!==currentUser.uid) { enabled=false; }
 
   return {
-  enabled,
-  label,
-  title,
-  pdfStatus,
-  jobStatus,
-  guestCount,
-  payment,
-  nextRunAt,
-  isPaid,
-  expired,
-  deleted,
-  requestedCount,
-  doneCount,
-  errorCount,
-  pdfReallyReady,
-  freshReady,
-  pdfQrQuantity,
-  supportRequired,
-  supportCode,
-  publicError,
-};
+    enabled,
+    label,
+    title,
+    pdfStatus,
+    jobStatus,
+    guestCount,
+    payment,
+    nextRunAt,
+    isPaid,
+    expired,
+    deleted,
+    requestedCount,
+    doneCount,
+    errorCount,
+    pdfReallyReady,
+    freshReady,
+    pdfQrQuantity,
+    supportRequired,
+    supportCode,
+    publicError: showStatusNote ? "" : publicError,
+    showStatusNote, hostStatusState, hostStatusLabel, action,
+    expectedJobId:String(ticket?.pdf?.latestJobId||""),
+    expectedOperationId:action==="resume"?authoritative?.operationId:undefined,
+  };
 }
 
 
@@ -1464,7 +1621,7 @@ function applyPdfButtonState(ticket) {
     !s.enabled ||
     ["requested", "generating", "running", "quota_wait", "deferred", "ready"].includes(String(s.pdfStatus || "").toLowerCase());
 
-  renderPdfReasonNote_(shouldShowInfo ? s : { ...s, title: "", pdfStatus: "" });
+  renderPdfReasonNote_(shouldShowInfo || s.showStatusNote ? s : { ...s, title: "", pdfStatus: "" });
 }
 //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
@@ -1486,7 +1643,7 @@ function buildRsvpUrl(ticketId, ticket) {
 }
 
 
- async function saveLatestNews(ticketId, uid, text) {
+async function saveLatestNews(ticketId, uid, text) {
   const trimmed = safeStr(text).trim();
   if (!trimmed) throw new Error(t("hostadmin.news_empty", "Latest News cannot be empty."));
   if (!currentUser) throw new Error(t("hostadmin.error.not_signed_in", "Not signed in."));
@@ -1732,13 +1889,17 @@ function safeStr(v) {
 /* ---------------------------- Activation -------------------------------- */
 
 async function activateTicket(ticketId) {
-let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
+  let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
+  const selectingUid=currentUser?.uid;
 
   if (!ticketId) return;
   detachPdfWatcher_(); //This ensures you don’t have multiple listeners running.
+  // Never show the previously selected ticket's Drive URL while loading another.
+  renderVerifiedDriveAccess_(null);
   activeTicketId = ticketId;
-  
-  
+  activeTicket = null;
+
+
   toast(t("hostadmin.toast.ticket_selected", "Ticket selected"), ticketId, 1200);
 
   // Update URL (keeps token if already present)
@@ -1761,8 +1922,8 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
 
     //let ticket = null;
     ticket = await loadTicketById(ticketId);
-
-    if (!ticket) {
+    if (!selectingUid || currentUser?.uid!==selectingUid || activeTicketId!==ticketId) return;
+    if (!ticket || ticket.ownerUid!==selectingUid) {
       toast(t("hostadmin.toast.not_found", "Not found"), t("hostadmin.ticket_not_exist", "Ticket does not exist."), 2400);
       return;
     }
@@ -1775,24 +1936,24 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
     if (el.rsvpBox) el.rsvpBox.style.display = "";
     if (el.rsvpList) el.rsvpList.innerHTML = `<li>${htmlT("hostadmin.rsvp.select_view_entries", "Select 'View RSVP Entries' to load responses for this ticket.")}</li>`;
     if (el.rsvpHint) el.rsvpHint.textContent = "";
-    
+
     wirePdfButton_(activeTicket);
 
     //:::::::::::::::::::::::Disable the PDF button when guestList is empty
-   /*  const guestCount = Array.isArray(ticket?.form?.guestList)
-      ? ticket.form.guestList.map(x => String(x || "").trim()).filter(Boolean).length
-     : 0;
-
-    if (el.btnPdf) {
-      // keep your existing paid-guard inside onclick too, but this prevents useless clicks
-      el.btnPdf.disabled = guestCount === 0 || getDeleted(ticket);
-      if (guestCount === 0) {
-        el.btnPdf.title = "Add invitees (guest list) to generate PDFs.";
-      } else {
-        el.btnPdf.title = "";
-      }
-    }
-      */
+    /*  const guestCount = Array.isArray(ticket?.form?.guestList)
+       ? ticket.form.guestList.map(x => String(x || "").trim()).filter(Boolean).length
+      : 0;
+ 
+     if (el.btnPdf) {
+       // keep your existing paid-guard inside onclick too, but this prevents useless clicks
+       el.btnPdf.disabled = guestCount === 0 || getDeleted(ticket);
+       if (guestCount === 0) {
+         el.btnPdf.title = "Add invitees (guest list) to generate PDFs.";
+       } else {
+         el.btnPdf.title = "";
+       }
+     }
+       */
     ///::::::::::::::::::::::::::::::::::::::::::::::::
 
     renderOverview(ticketId, activeTicket);
@@ -1810,77 +1971,78 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
 
     lastSavedNewsText = normalizeNewsText(ln || "");
     refreshSaveNewsAvailability();
-  
+
 
     // Wire top buttons
- if (el.btnModify) {
-  const editLocked = ticket?.access?.editLocked === true;
-  const pdfStatus = safeStr(ticket?.pdf?.status || "").toLowerCase();
-  const pdfFinalOrInProgress = ["requested", "generating", "ready"].includes(pdfStatus);
+    if (el.btnModify) {
+      const editLocked = ticket?.access?.editLocked === true;
+      const pdfStatus = safeStr(ticket?.pdf?.status || "").toLowerCase();
+      const pdfFinalOrInProgress = ["requested", "generating", "ready"].includes(pdfStatus);
 
-  const expiresAt = Number(ticket?.access?.expiresAt || 0);
-  const isExpired = expiresAt > 0 && Date.now() > expiresAt;
+      const expiresAt = Number(ticket?.access?.expiresAt || 0);
+      const isExpired = expiresAt > 0 && Date.now() > expiresAt;
 
-  const paymentLocked = isModificationLockedByPayment(ticket);
-  const paymentLockStatus = getCommercialLockStatus(ticket);
+      const paymentLocked = isModificationLockedByPayment(ticket);
+      const paymentLockStatus = getCommercialLockStatus(ticket);
 
-  // Disable modify if deleted OR locked OR pdf in progress/ready OR expired OR paid/gifted/refunded/cancelled
-  const canModify =
-    !getDeleted(ticket) &&
-    !editLocked &&
-    !pdfFinalOrInProgress &&
-    !isExpired &&
-    !paymentLocked;
+      // Disable modify if deleted OR locked OR pdf in progress/ready OR expired OR paid/gifted/refunded/cancelled
+      const canModify =
+        !getDeleted(ticket) &&
+        !editLocked &&
+        !pdfFinalOrInProgress &&
+        !isExpired &&
+        !paymentLocked;
 
-  el.btnModify.disabled = !canModify;
+      el.btnModify.disabled = !canModify;
 
-  if (paymentLocked) {
-    el.btnModify.title =
-      t("hostadmin.modify.locked_by_payment_status", "This invitation is {{status}}. Modification is disabled after payment.", { status: tStatus("payment", paymentLockStatus) });
-  } else if (isExpired) {
-    el.btnModify.title = t("hostadmin.modify.expired", "This invitation is expired and cannot be modified.");
-  } else if (editLocked) {
-    el.btnModify.title = t("hostadmin.modify.locked", "This invitation is locked and cannot be modified.");
-  } else if (pdfFinalOrInProgress) {
-    el.btnModify.title = t("hostadmin.modify.pdf_started", "PDF generation has started or completed, so modification is disabled.");
-  } else if (getDeleted(ticket)) {
-    el.btnModify.title = t("hostadmin.modify.withdrawn", "This invitation has been withdrawn and cannot be modified.");
-  } else {
-    el.btnModify.title = "";
-  }
+      if (paymentLocked) {
+        el.btnModify.title =
+          t("hostadmin.modify.locked_by_payment_status", "This invitation is {{status}}. Modification is disabled after payment.", { status: tStatus("payment", paymentLockStatus) });
+      } else if (isExpired) {
+        el.btnModify.title = t("hostadmin.modify.expired", "This invitation is expired and cannot be modified.");
+      } else if (editLocked) {
+        el.btnModify.title = t("hostadmin.modify.locked", "This invitation is locked and cannot be modified.");
+      } else if (pdfFinalOrInProgress) {
+        el.btnModify.title = t("hostadmin.modify.pdf_started", "PDF generation has started or completed, so modification is disabled.");
+      } else if (getDeleted(ticket)) {
+        el.btnModify.title = t("hostadmin.modify.withdrawn", "This invitation has been withdrawn and cannot be modified.");
+      } else {
+        el.btnModify.title = "";
+      }
 
-  el.btnModify.onclick = (ev) => {
-    ev.preventDefault();
-    ev.stopPropagation();
+      el.btnModify.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
 
-    if (!canModify) {
-      toast(
-        t("hostadmin.toast.modification_locked", "Modification locked"),
-        el.btnModify.title || t("hostadmin.modify.cannot_modify", "This invitation cannot be modified."),
-        5200
-      );
-      return;
+        if (!canModify) {
+          toast(
+            t("hostadmin.toast.modification_locked", "Modification locked"),
+            el.btnModify.title || t("hostadmin.modify.cannot_modify", "This invitation cannot be modified."),
+            5200
+          );
+          return;
+        }
+
+        window.location.assign(buildModifyUrl(ticketId, activeTicket));
+      };
     }
-
-    window.location.assign(buildModifyUrl(ticketId, activeTicket));
-  };
-}
 
 
 
     async function startOrResumePdfsForActiveTicket_() {
       // 1) Basic guards first
       const currentUi = computePdfUiState(activeTicket);
-
-      // ADD — Terminal support state may be reopened only through the
-      // backend's missing-only repair contract.
-      const repairMissing =
-        currentUi.supportRequired === true;
+      if (hostPdfActionBusy || !currentUi.enabled || activeTicketId!==ticketId || !currentUser) return;
+      const actionUid=currentUser.uid, actionTicketId=activeTicketId;
+      const sameTicket=()=>currentUser?.uid===actionUid && activeTicketId===actionTicketId && !!activeTicket;
+      const restartZeroArtifacts=currentUi.action==="restart";
+      const repairMissing=currentUi.action==="repair";
+      const resume=currentUi.action==="resume";
 
       const guestCount = Array.isArray(activeTicket?.form?.guestList)
         ? activeTicket.form.guestList.map(x => String(x || "").trim()).filter(Boolean).length
         : 0;
-      
+
       const pdfQrQuantity = getPdfQrQuantity(activeTicket);
 
       if (pdfQrQuantity <= 0) {
@@ -1927,46 +2089,75 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
       }
 
       // 2) Confirm
-      const ok = repairMissing
+      // 2) Confirm
+      const ok = restartZeroArtifacts
         ? window.confirm(
+          t(
+            "hostadmin.pdf.confirm_restart_zero",
+            "The previous PDF job failed without producing confirmed PDFs.\n\n" +
+            "The system will verify the Google Drive output location " +
+            "before creating a replacement job.\n\n" +
+            "The original failed job will be preserved.\n\n" +
+            "Continue with the recovery request?"
+          )
+        )
+        : repairMissing
+          ? window.confirm(
             t(
               "hostadmin.pdf.confirm_retry_missing",
-              "The system will check the ticket folder and regenerate only PDFs that are still missing. Existing PDFs will remain unchanged.\n\nDo you want to continue?"
+              "The system will check the ticket folder and regenerate " +
+              "only PDFs that are still missing. Existing PDFs will " +
+              "remain unchanged.\n\nDo you want to continue?"
             )
           )
-        : window.confirm(t("hostadmin.pdf.confirm_start", "- This will start/resume PDF generation.\n- After starting PDF generation, the invitation becomes locked for edits.\n\n- An email will be sent to you as soon as the PDF is ready.\n- Please also check your spam folder for the mail.\n- Do you want to proceed?"));
-      if (!ok) return;
+          : resume ? window.confirm(t("hostadmin.pdf.b4_resume_title","PDF generation was temporarily interrupted. Your completed PDFs are protected. Select Resume PDF Generation to continue the existing job at no additional cost, subject to a safety check."))
+          : window.confirm(
+            t(
+              "hostadmin.pdf.confirm_start",
+              "- This will start/resume PDF generation.\n" +
+              "- After starting PDF generation, the invitation becomes locked for edits.\n\n" +
+              "- An email will be sent to you as soon as the PDF is ready.\n" +
+              "- Please also check your spam folder for the mail.\n" +
+              "- Do you want to proceed?"
+            )
+          );
 
-      // 3) Call backend (only once) + lock edits if start succeeded
+      if (!ok || !sameTicket()) return;
+      const latestUi=computePdfUiState(activeTicket);
+      if (!latestUi.enabled || latestUi.action!==currentUi.action || latestUi.expectedJobId!==currentUi.expectedJobId || latestUi.expectedOperationId!==currentUi.expectedOperationId) return;
+      hostPdfActionBusy=true;
+      resetHostPdfStatus_();
+      // 3) Call backend once. The server owns edit locking and attempt timestamps.
       try {
         setBtnEnabled(el.btnPdf, false);
         toast(t("hostadmin.toast.pdf", "PDF"), t("hostadmin.pdf.starting", "Starting/resuming PDF job…"), 2200);
 
-        // NOTE: forceReseedSection1 is obsolete in the new Slides-assets solution;
-        // keep it false (or remove entirely once you're done testing).
-        const forceReseed = false;
-        const startOptions = repairMissing
-          ? { repairMissing: true }
-          : (forceReseed ? { forceReseedSection1: true } : {});
+        const startOptions={expectedPdfJobId:currentUi.expectedJobId,
+          ...(restartZeroArtifacts?{restartZeroArtifacts:true}:repairMissing?{repairMissing:true}:resume?{resumeExpectedOperationId:currentUi.expectedOperationId}:{})};
+        const out=await callStartPdfJobV2_(actionTicketId,startOptions);
+        if (!sameTicket()) return;
+        // A 200 response may mean a durable intention without a confirmed task.
+        if (out?.alreadyReady!==true && out?.schedulingConfirmed!==true) {
+          toast(t("hostadmin.toast.pdf","PDF"),t("hostadmin.pdf.b4_wait_title","The next processing step has not been confirmed. We will check again while this page is open. Please do not start another job."),5200);
+          return;
+        }
+        if (out?.alreadyReady===true) {
+          toast(t("hostadmin.toast.pdf","PDF"),t("hostadmin.pdf.ready_for_ticket","PDFs are ready for this ticket."),4200);
+          return;
+        }
 
-        const out = await callStartPdfJobV2_(
-          activeTicketId,
-          startOptions
-        );
-        log("[PDF V2] start/resume response:", out);
-
-        const now = Date.now();
-        await update(ref(db, `tickets/${activeTicketId}`), {
-          "access/editLocked": true,
-          "access/editLockedAt": now,
-          "access/editLockedBy": currentUser.uid,
-          "pdf/lastClientStartAt": now,
-          "pdf/lastClientStartBy": currentUser.uid,
-        });
-
-        attachPdfWatcher_(activeTicketId);
-
-        if (repairMissing) {
+        if (restartZeroArtifacts) {
+          toast(
+            t("hostadmin.toast.pdf", "PDF"),
+            t(
+              "hostadmin.pdf.zero_restart_started",
+              "A replacement PDF job has been created ({{jobId}}). " +
+              "The original failed job remains preserved.",
+              { jobId: out?.jobId || "—" }
+            ),
+            5200
+          );
+        } else if (repairMissing) {
           if (out?.alreadyReady === true) {
             toast(
               t("hostadmin.toast.pdf", "PDF"),
@@ -1991,6 +2182,7 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
           toast(t("hostadmin.toast.pdf", "PDF"), t("hostadmin.pdf.job_started", "PDF job started ({{jobId}}). You can leave this page; it will continue.", { jobId: out.jobId }), 4200);
         }
       } catch (e) {
+        if (!sameTicket()) return;
         const msg = String(e?.message || e);
 
         log("[PDF V2] failed:", {
@@ -2000,47 +2192,10 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
           status: e?.status || 0,
         });
 
-       if (e?.code === "pdf_support_required") {
-  const supportCode = String(
-    e?.supportCode ||
-    activeTicket?.pdf?.supportCode ||
-    ""
-  ).trim();
-
-  const serverPublicError = String(
-    e?.publicError ||
-    msg ||
-    ""
-  ).trim();
-
-  if (activeTicket) {
-    activeTicket.pdf = {
-      ...(activeTicket.pdf || {}),
-      status: "error",
-      jobStatus: "error",
-      publicStatus: "support_required",
-      canRetry: false,
-
-      // Retain the backend English version for diagnostics.
-      publicError: serverPublicError,
-
-      supportCode,
-    };
-  }
-
-  applyPdfButtonState(activeTicket);
-
-  toast(
-    t(
-      "hostadmin.toast.administration_notified",
-      "Administration notified"
-    ),
-    getPdfPublicSupportMessage_(activeTicket),
-    9000
-  );
-
-  return;
-}
+        if (e?.code === "pdf_support_required" || e?.code === "pdf_host_state_changed") {
+          toast(t("hostadmin.toast.pdf","PDF"),t("hostadmin.pdf.b4_review_title","PDF generation needs assistance. Please do not start a new job or make another payment. Contact support@myspecialinvitation.com with your invitation reference."),9000);
+          return;
+        }
 
         if (msg.includes("Payment required")) {
           toast(t("hostadmin.toast.payment_required", "Payment required"), t("hostadmin.pdf.final_after_payment", "Final PDFs are available after payment (or gifted)."), 4200);
@@ -2061,7 +2216,12 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
           6200
         );
       } finally {
-        applyPdfButtonState(activeTicket);
+        // Always release the local busy guard. Never write into a newly selected ticket.
+        hostPdfActionBusy=false;
+        if (activeTicket && currentUser) {
+          resetHostPdfStatus_();
+          applyPdfButtonState(activeTicket);renderChips(activeTicket);scheduleHostPdfStatus_(0);
+        }
       }
     }
 
@@ -2074,6 +2234,7 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
 
 
     el.btnPdf.onclick = async () => {
+      if (activeTicketId!==ticketId || currentUser?.uid!==selectingUid || hostPdfActionBusy) return;
       const ui = computePdfUiState(activeTicket);
 
       if (!ui.enabled) {
@@ -2081,7 +2242,7 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
 
         if (ui.supportRequired) {
           toast(
-            t("hostadmin.toast.administration_notified", "Administration notified"),
+            t("hostadmin.pdf.b4_review", "Administration review required"),
             ui.publicError || msg,
             9000
           );
@@ -2099,52 +2260,52 @@ let ticket = null; // ✅ ensures 'ticket' is defined for the whole function
     };
 
 
-//::::::::::::::::::::::::::::::::End::::::::::::::::::::::::::::::::::::::::::::::::::::
+    //::::::::::::::::::::::::::::::::End::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 
 
-//::::::::::::::::::::::::::payment button wiring::::::::::::::::::::::::::::::::
-if (el.btnPayment) {
-  applyPaymentButtonState(activeTicket);
+    //::::::::::::::::::::::::::payment button wiring::::::::::::::::::::::::::::::::
+    if (el.btnPayment) {
+      applyPaymentButtonState(activeTicket);
 
-  el.btnPayment.onclick = () => {
-    const state = computePaymentUiState(activeTicket);
+      el.btnPayment.onclick = () => {
+        const state = computePaymentUiState(activeTicket);
 
-    if (!state.enabled) {
-      toast(t("hostadmin.payment.unavailable", "Payment unavailable"), state.title || t("hostadmin.payment.not_available_for_ticket", "Payment is not available for this ticket."), 4200);
-      return;
+        if (!state.enabled) {
+          toast(t("hostadmin.payment.unavailable", "Payment unavailable"), state.title || t("hostadmin.payment.not_available_for_ticket", "Payment is not available for this ticket."), 4200);
+          return;
+        }
+
+        // Host Admin only opens the payment page.
+        // payment.html will call createTicketCheckoutSession.
+        window.location.assign(buildPaymentUrl(ticketId, activeTicket));
+      };
     }
-
-    // Host Admin only opens the payment page.
-    // payment.html will call createTicketCheckoutSession.
-    window.location.assign(buildPaymentUrl(ticketId, activeTicket));
-  };
-}
-///:::::::::::::::::::::::::::::::::::End::::::::::::::::::::::::::::::::::::::::
+    ///:::::::::::::::::::::::::::::::::::End::::::::::::::::::::::::::::::::::::::::
 
 
 
 
-      if (el.btnRsvp) {
-        el.btnRsvp.onclick = async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
+    if (el.btnRsvp) {
+      el.btnRsvp.onclick = async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
 
-          try {
-            const entries = await loadRsvpEntries(ticketId);
-            lastRsvpEntriesCache = entries;
-            renderRsvpEntries(entries);
-            toast(
-              t("hostadmin.toast.rsvp", "RSVP"),
-              tEntriesLoaded("hostadmin.rsvp.loaded_entries", "Loaded {{count}} RSVP entry.", "Loaded {{count}} RSVP entries.", entries.length),
-              2200
-            );
-          } catch (err) {
-            toast(t("hostadmin.rsvp.load_failed", "RSVP load failed"), err?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
-          }
-        };
-        el.btnRsvp.disabled = false;
-      }
+        try {
+          const entries = await loadRsvpEntries(ticketId);
+          lastRsvpEntriesCache = entries;
+          renderRsvpEntries(entries);
+          toast(
+            t("hostadmin.toast.rsvp", "RSVP"),
+            tEntriesLoaded("hostadmin.rsvp.loaded_entries", "Loaded {{count}} RSVP entry.", "Loaded {{count}} RSVP entries.", entries.length),
+            2200
+          );
+        } catch (err) {
+          toast(t("hostadmin.rsvp.load_failed", "RSVP load failed"), err?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
+        }
+      };
+      el.btnRsvp.disabled = false;
+    }
 
     if (el.btnNews) {
       el.btnNews.onclick = () => {
@@ -2180,38 +2341,38 @@ if (el.btnPayment) {
       };
       el.btnWithdraw.disabled = false;
 
-    if (el.btnStats) {
-      el.btnStats.onclick = async (e) => {
-        e.preventDefault();
-        e.stopPropagation();
+      if (el.btnStats) {
+        el.btnStats.onclick = async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
 
-        const typeKey = normalizeInvitationType(ticket);
-        const categoryKey = String(
-          ticket?.category ||
-          ticket?.access?.category ||
-          ticket?.form?.category ||
-          "private"
-        ).toLowerCase().trim();
+          const typeKey = normalizeInvitationType(ticket);
+          const categoryKey = String(
+            ticket?.category ||
+            ticket?.access?.category ||
+            ticket?.form?.category ||
+            "private"
+          ).toLowerCase().trim();
 
-        if (categoryKey === "corporate") {
-          const url = `/admin/corp-analytics.html?ticket=${encodeURIComponent(ticketId)}`;
-          window.open(url, "_blank", "noopener");
-          return;
-        }
+          if (categoryKey === "corporate") {
+            const url = `/admin/corp-analytics.html?ticket=${encodeURIComponent(ticketId)}`;
+            window.open(url, "_blank", "noopener");
+            return;
+          }
 
-        try {
-          const entries = await loadRsvpEntries(ticketId);
-          lastStatsEntriesCache = entries;
-          renderRsvpStats(entries);
-          toast(t("hostadmin.toast.statistics", "Statistics"), tEntriesLoaded("hostadmin.stats.loaded_entries", "Loaded statistics for {{count}} RSVP entry.", "Loaded statistics for {{count}} RSVP entries.", entries.length), 2200);
-        } catch (err) {
-          toast(t("hostadmin.stats.failed", "Statistics failed"), err?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
-        }
-      };
-      el.btnStats.disabled = false;
-    }
+          try {
+            const entries = await loadRsvpEntries(ticketId);
+            lastStatsEntriesCache = entries;
+            renderRsvpStats(entries);
+            toast(t("hostadmin.toast.statistics", "Statistics"), tEntriesLoaded("hostadmin.stats.loaded_entries", "Loaded statistics for {{count}} RSVP entry.", "Loaded statistics for {{count}} RSVP entries.", entries.length), 2200);
+          } catch (err) {
+            toast(t("hostadmin.stats.failed", "Statistics failed"), err?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
+          }
+        };
+        el.btnStats.disabled = false;
+      }
 
-        
+
 
 
     }
@@ -2236,10 +2397,16 @@ if (el.btnPayment) {
 
 
 async function bootForUser(user) {
+  if (currentUser?.uid!==user?.uid) {
+    detachPdfWatcher_();activeTicket=null;activeTicketId=null;allTicketsCache=[];
+    renderVerifiedDriveAccess_(null);setButtonsEnabled(false);
+  }
   currentUser = user;
   setAuthWall(!user);
 
   if (!user) {
+    detachPdfWatcher_();
+    renderVerifiedDriveAccess_(null);
     el.pageTitle.textContent = t("hostadmin.page_title_short", "Host Admin");
     el.pageSubtitle.textContent = t("hostadmin.please_sign_in", "Please sign in…");
     setButtonsEnabled(false);
@@ -2300,61 +2467,61 @@ function bindUi() {
   }
 
   if (el.newsText && !el.newsText.dataset.boundInput) {
-  el.newsText.dataset.boundInput = "1";
-  el.newsText.addEventListener("input", () => {
-    refreshSaveNewsAvailability();
+    el.newsText.dataset.boundInput = "1";
+    el.newsText.addEventListener("input", () => {
+      refreshSaveNewsAvailability();
     });
   }
 
- if (el.btnSaveNews && !el.btnSaveNews.dataset.boundClick) {
-  el.btnSaveNews.dataset.boundClick = "1";
+  if (el.btnSaveNews && !el.btnSaveNews.dataset.boundClick) {
+    el.btnSaveNews.dataset.boundClick = "1";
 
-  el.btnSaveNews.addEventListener("click", async () => {
-    if (!currentUser || !activeTicketId || newsSaveBusy) return;
+    el.btnSaveNews.addEventListener("click", async () => {
+      if (!currentUser || !activeTicketId || newsSaveBusy) return;
 
-    const currentText = normalizeNewsText(el.newsText?.value || "");
-    if (!currentText) {
-      toast(t("hostadmin.toast.missing_text", "Missing text"), t("hostadmin.news_empty", "Latest News cannot be empty."), 2600);
-      refreshSaveNewsAvailability();
-      return;
-    }
-
-    if (currentText === lastSavedNewsText) {
-      toast(t("hostadmin.toast.no_changes", "No changes"), t("hostadmin.news_already_saved", "Latest News is already saved."), 2200);
-      refreshSaveNewsAvailability();
-      return;
-    }
-
-    newsSaveBusy = true;
-    setSaveNewsButtonState("saving");
-
-    try {
-      const result = await saveLatestNews(activeTicketId, currentUser.uid, currentText);
-
-      const refreshedTicket = await loadTicketById(activeTicketId);
-
-      if (refreshedTicket) {
-        activeTicket = refreshedTicket;
-        renderOverview(activeTicketId, refreshedTicket);
-        renderInvitees(refreshedTicket);
-        renderLatestNewsMeta(refreshedTicket);
+      const currentText = normalizeNewsText(el.newsText?.value || "");
+      if (!currentText) {
+        toast(t("hostadmin.toast.missing_text", "Missing text"), t("hostadmin.news_empty", "Latest News cannot be empty."), 2600);
+        refreshSaveNewsAvailability();
+        return;
       }
 
-      lastSavedNewsText = currentText;
-      setSaveNewsButtonState("saved");
+      if (currentText === lastSavedNewsText) {
+        toast(t("hostadmin.toast.no_changes", "No changes"), t("hostadmin.news_already_saved", "Latest News is already saved."), 2200);
+        refreshSaveNewsAvailability();
+        return;
+      }
 
-      toast(t("hostadmin.toast.saved", "Saved"), t("hostadmin.news_updated_alerts_sent", "Latest News updated. Alerts sent: {{count}}", { count: result?.notified || 0 }), 2800);
-      log("Latest News saved and notifications sent.", result);
-    } catch (e) {
-      log("Save News failed:", e?.message || e);
-      toast(t("hostadmin.news_save_failed", "Save failed"), e?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
-      setSaveNewsButtonState("idle");
-    } finally {
-      newsSaveBusy = false;
-      refreshSaveNewsAvailability();
-    }
-  });
-}
+      newsSaveBusy = true;
+      setSaveNewsButtonState("saving");
+
+      try {
+        const result = await saveLatestNews(activeTicketId, currentUser.uid, currentText);
+
+        const refreshedTicket = await loadTicketById(activeTicketId);
+
+        if (refreshedTicket) {
+          activeTicket = refreshedTicket;
+          renderOverview(activeTicketId, refreshedTicket);
+          renderInvitees(refreshedTicket);
+          renderLatestNewsMeta(refreshedTicket);
+        }
+
+        lastSavedNewsText = currentText;
+        setSaveNewsButtonState("saved");
+
+        toast(t("hostadmin.toast.saved", "Saved"), t("hostadmin.news_updated_alerts_sent", "Latest News updated. Alerts sent: {{count}}", { count: result?.notified || 0 }), 2800);
+        log("Latest News saved and notifications sent.", result);
+      } catch (e) {
+        log("Save News failed:", e?.message || e);
+        toast(t("hostadmin.news_save_failed", "Save failed"), e?.message || t("hostadmin.unknown_error", "Unknown error"), 3200);
+        setSaveNewsButtonState("idle");
+      } finally {
+        newsSaveBusy = false;
+        refreshSaveNewsAvailability();
+      }
+    });
+  }
 
 
   if (el.btnCloseNews) {
@@ -2367,24 +2534,27 @@ function bindUi() {
 function main() {
   bindHostAdminI18nRefresh_();
   bindUi();
+  document.addEventListener("visibilitychange",()=>{
+    if (!document.hidden && activeTicket && currentUser) { resetHostPdfStatus_();applyPdfButtonState(activeTicket);renderChips(activeTicket);scheduleHostPdfStatus_(0); }
+  });
 
+  onAuthStateChanged(auth, async (user) => {
+    renderConnectedEmail_(user);
 
-onAuthStateChanged(auth, async (user) => {
-  renderConnectedEmail_(user);
-
-  // Not signed in → stop/redirect
-  if (!user) {
-    // your existing redirect (example)
-    location.replace("/login.html");
-    return;
-  }
-  // Signed in → boot
-  try {
-    await bootForUser(user);
-  } catch (e) {
-    log("Boot error:", e?.message || e);
-    toast(t("hostadmin.toast.error", "Error"), e?.message || t("hostadmin.init_failed", "Failed to initialize Host Admin."), 3600);
-  }
-});
+    // Not signed in → stop/redirect
+    if (!user) {
+      currentUser=null;activeTicketId=null;activeTicket=null;
+      detachPdfWatcher_();renderVerifiedDriveAccess_(null);setButtonsEnabled(false);
+      location.replace("/login.html");
+      return;
+    }
+    // Signed in → boot
+    try {
+      await bootForUser(user);
+    } catch (e) {
+      log("Boot error:", e?.message || e);
+      toast(t("hostadmin.toast.error", "Error"), e?.message || t("hostadmin.init_failed", "Failed to initialize Host Admin."), 3600);
+    }
+  });
 }
 document.addEventListener("DOMContentLoaded", main);

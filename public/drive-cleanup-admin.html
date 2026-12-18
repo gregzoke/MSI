@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <title>Drive Cleanup Administration | MySpecialInvitation</title>
+  <link rel="stylesheet" href="./drive-cleanup-admin.css">
+  <script type="module" src="./drive-cleanup-admin.js?v=shared32"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell header-row">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">MSI</span><div><strong>MySpecialInvitation</strong><small>Administration</small></div></div>
+      <span class="environment">Checking environment</span>
+      <a class="muted-link" href="./login.html" rel="noreferrer" id="login-link">MSI sign-in</a>
+    </div>
+  </header>
+  <main class="shell main">
+    <div class="intro"><div><p class="eyebrow">Account lifecycle</p><h1>Drive Cleanup Administration</h1><p class="lede">Review sharing access, locate recorded Drive artifacts and confirm manual cleanup.</p></div><div class="actor" id="operator" aria-live="polite">Verifying administrator session…</div></div>
+    <p id="status" class="notice" role="status" aria-live="polite">Connecting to MSI…</p>
+    <noscript><p class="notice error">JavaScript is required for administrator authentication.</p></noscript>
+    <div id="workspace" hidden>
+      <section class="panel" aria-labelledby="list-title">
+        <div class="section-head"><div><h2 id="list-title">Cleanup requests</h2><p class="muted">Latest requests first. Counts below describe the requests loaded on this page.</p></div><button id="refresh" type="button" class="button secondary">Refresh requests</button></div>
+        <p id="list-feedback" class="notice" role="status" aria-live="polite" hidden></p>
+        <div class="metrics" aria-label="Loaded request counts">
+          <div><span>Awaiting access review</span><strong id="metric-access">0</strong></div>
+          <div><span>Awaiting account closure</span><strong id="metric-closure">0</strong></div>
+          <div><span>Awaiting permanent cleanup</span><strong id="metric-cleanup">0</strong></div>
+          <div><span>Completed</span><strong id="metric-completed">0</strong></div>
+        </div>
+        <div class="filter-row"><label for="filter">Show</label><select id="filter"><option value="all">All loaded requests</option><option value="access">Awaiting access review</option><option value="closure">Awaiting account closure</option><option value="cleanup">Awaiting permanent cleanup</option><option value="completed">Completed</option><option value="review">Requires review</option></select><span id="list-summary" class="muted" aria-live="polite"></span></div>
+        <p id="list-warning" class="notice warning" hidden></p>
+        <div class="table-scroll"><table><thead><tr><th>Request / received</th><th>Recorded artifacts</th><th>Workflow</th><th>Email submission</th><th><span class="sr-only">Action</span></th></tr></thead><tbody id="requests"></tbody></table></div>
+        <p id="empty" class="empty" hidden>No matching requests in the loaded pages.</p>
+        <div class="list-footer"><button id="more" class="button secondary" type="button" hidden>Load older requests</button></div>
+      </section>
+      <section class="panel detail" id="detail-panel" aria-labelledby="detail-title" hidden>
+        <div class="section-head"><div><p class="eyebrow">Selected request</p><h2 id="detail-title" tabindex="-1">Cleanup request</h2></div><button class="button secondary" id="reload-detail" type="button">Refresh request</button></div>
+        <p id="detail-feedback" class="notice" role="status" aria-live="polite" hidden></p>
+        <div id="detail-body"></div>
+      </section>
+    </div>
+    <footer>MSI · Administrative attestations only. This page does not delete Drive files or change sharing permissions.</footer>
+  </main>
+</body>
+</html>

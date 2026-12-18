@@ -417,6 +417,8 @@ main.content,
   word-break: break-word;
 }
 
+#chipPdf { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+
 #pdfBlockedReason {
   flex: 1 1 100%;
   width: 100%;
@@ -563,7 +565,8 @@ iframe.preview {
 
         <button id="btnOpenViewer" class="btn" type="button" disabled data-i18n="hostadmin.open_viewer">Open Invitation Viewer</button>
         <button id="btnModify" class="btn" type="button" disabled data-i18n="hostadmin.modify_invitation">Modify Invitation</button>
-        <button id="btnPdf" class="btn primary" type="button" disabled data-i18n="hostadmin.generate_pdfs">Generate / Refresh PDF</button>
+        <button id="btnPdf" class="btn primary" type="button" disabled aria-describedby="pdfBlockedReason">Generate / Refresh PDF</button>
+        <div id="pdfBlockedReason" class="small" role="status" aria-live="polite" style="display:none;"></div>
       </div>
     
     <div class="topbar-right">
@@ -673,9 +676,26 @@ iframe.preview {
 
 
 
-            <div class="row" style="margin-top:12px;">
-              <a id="lnkPdfLatest" href="#" target="_blank" rel="noopener" style="display:none;">Open latest PDF</a>
-              <a id="lnkDriveFolder" href="#" target="_blank" rel="noopener" style="display:none;">Open Drive folder</a>
+            <div id="pdfDriveAccess" style="display:none; margin-top:12px;">
+              <p id="pdfDriveVisitorNotice" class="small" style="line-height:1.5; margin:0 0 8px;"></p>
+              <div class="row">
+                <a id="lnkDriveFolder" class="btn primary" href="#" target="_blank" rel="noopener noreferrer">Open PDF folder in Google Drive</a>
+              </div>
+              <details id="pdfDriveHelp" style="margin-top:12px; line-height:1.5;">
+                <summary id="pdfDriveHelpTitle" style="cursor:pointer; font-weight:600;">Secure access to your PDFs — instructions</summary>
+                <p id="pdfDriveHelpIntro"></p>
+                <p><strong id="pdfDriveHelpEmail"></strong></p>
+                <p><strong id="pdfDriveHelpIf"></strong></p>
+                <p id="pdfDriveHelpNoGmail"></p>
+                <ol>
+                  <li id="pdfDriveHelpFollow"></li>
+                  <li id="pdfDriveHelpWrong"></li>
+                  <li id="pdfDriveHelpAnother"></li>
+                </ol>
+                <p id="pdfDriveHelpIncognito"></p>
+                <p id="pdfDriveHelpSupport"></p>
+                <p id="pdfDriveHelpSecurity"></p>
+              </details>
             </div>
           </div>
 
@@ -719,7 +739,7 @@ iframe.preview {
 <script src="/js/i18nextBrowserLanguageDetector.min.js"></script>
 <script src="/js/i18n-init-umd.js"></script>
 
-<script type="module" src="./hostadmin.js"></script>
+<script type="module" src="./hostadmin.js?v=pdf-e-20261205"></script>
 </div>
 
 <div align="right">

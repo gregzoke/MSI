@@ -195,10 +195,10 @@ const ACCOUNT_DELETION_RUNTIME_BY_PROJECT_ =
 function accountDeletionRuntimeConfig_() {
   const config =
     ACCOUNT_DELETION_RUNTIME_BY_PROJECT_[
-      String(
-        firebaseProjectId ||
-        ""
-      ).trim()
+    String(
+      firebaseProjectId ||
+      ""
+    ).trim()
     ];
 
 
@@ -728,6 +728,27 @@ function rendererEnabled_(rendererId) {
   return true;
 }
 // End::::::::::::::::::::rendererEnabled_:::::::::::::::::::::::::::::
+
+// FINAL DEV candidate — a disabled renderer must not receive new render requests.
+// A failed config read is not permission to use a cached endpoint or env fallback.
+async function pdfWorkerRendererGate_(rendererId, readConfig = null) {
+  if (!['gasA', 'gasB'].includes(rendererId)) return {allowed:false, reason:'unknown_renderer'};
+  let timer;
+  try {
+    const read = readConfig || (async rid => (await admin.database().ref(`pdfRenderers/${rid}`).get()).val());
+    const row = await Promise.race([read(rendererId), new Promise((_,reject) => {
+      timer=setTimeout(()=>reject(new Error('renderer_config_read_timeout')),5000);
+    })]);
+    if (!row || typeof row !== 'object') return {allowed:false, reason:'renderer_config_missing'};
+    // Canonical boolean takes precedence over the historical alias. Ambiguous
+    // non-boolean canonical values are not authorization to render.
+    const flag = Object.prototype.hasOwnProperty.call(row,'enabled') ? row.enabled : row.enable;
+    if (flag === true) return {allowed:true, reason:'enabled'};
+    return {allowed:false, reason:flag === false ? 'renderer_disabled' : 'renderer_flag_invalid'};
+  } catch (_) {
+    return {allowed:false, reason:'renderer_config_unavailable'};
+  } finally { if (timer) clearTimeout(timer); }
+}
 
 async function getRendererEndpointUrl_(rendererId) {
   const rid = String(rendererId || "gasA").trim();
@@ -1415,6 +1436,8 @@ async function markPdfFailureSupportRequired_({
   ticket = null,
   job = null,
   jobStatus = "error",
+  workerLockOwner = null,
+  skipNotification = false,
 }) {
   const tid = String(ticketId || "").trim();
   const jid = String(jobId || "UNKNOWN").trim() || "UNKNOWN";
@@ -1430,7 +1453,25 @@ async function markPdfFailureSupportRequired_({
   }
 
   let jobVal = job;
-  if (!jobVal && jid !== "UNKNOWN") {
+  // Package A: a worker must terminalize only its own execution and use
+  // the committed result rows, not its pre-chunk snapshot/counters.
+  if (workerLockOwner) {
+    if (jid === "UNKNOWN") throw new Error("Worker failure requires a job ID.");
+    if (String(ticketVal?.pdf?.latestJobId || "") !== jid) {
+      throw pdfWorkerControlError_("pdf_worker_current_job_changed", "Current PDF job could not be verified.");
+    }
+    if (ticketVal?.pdf?.status === "ready" && ticketVal?.pdf?.artifactsConfirmed === true) {
+      // A failure after verified readiness (e.g. finalization/notification)
+      // must not downgrade an already verified PDF generation result.
+      throw pdfWorkerControlError_("pdf_worker_already_ready", "Verified PDFs are ready; post-completion review is required.");
+    }
+    const ownedJobRef = admin.database().ref(`pdfJobs/${jid}`);
+    jobVal = await commitPdfWorkerCheckpoint_(ownedJobRef, workerLockOwner, {
+      status: "error",
+      mode: "failed",
+      nextRunAt: 0,
+    });
+  } else if (!jobVal && jid !== "UNKNOWN") {
     const jobSnap = await admin.database().ref(`pdfJobs/${jid}`).get();
     jobVal = jobSnap.exists() ? (jobSnap.val() || {}) : {};
   }
@@ -1453,7 +1494,12 @@ async function markPdfFailureSupportRequired_({
       ? jobVal.guests.length
       : Object.keys(jobVal.guests || {}).length) ||
     0;
-  const errorCount = Math.max(
+  // A scheduling/system failure is not an extra failed guest. Keep the
+  // legacy non-worker behavior, but use exact recorded rows for the worker.
+  const workerCounts = workerLockOwner
+    ? countPdfWorkerResultRows_(results)
+    : null;
+  const errorCount = workerCounts ? workerCounts.errorCount : Math.max(
     resultErrorCount,
     Number(jobVal.errorCount || 0),
     1
@@ -1475,7 +1521,7 @@ async function markPdfFailureSupportRequired_({
     "PDF generation ended in a terminal error state."
   );
 
-  await admin.database().ref(`tickets/${tid}/pdf`).update({
+  const failurePatch = {
     status: "error",
     jobStatus,
     latestJobId: jid === "UNKNOWN"
@@ -1483,7 +1529,7 @@ async function markPdfFailureSupportRequired_({
       : jid,
     rendererId: finalRendererId,
     requestedCount,
-    doneCount,
+    doneCount: workerCounts ? workerCounts.doneCount : doneCount,
     errorCount,
     nextRunAt: 0,
     updatedAt: now,
@@ -1494,9 +1540,17 @@ async function markPdfFailureSupportRequired_({
     supportContact: getPdfSupportEmail_(),
     supportRequestedAt: now,
     lastError: technicalMessage.slice(0, 4000),
-  });
+  };
 
-  if (jid !== "UNKNOWN") {
+  const failureTicketRef = admin.database().ref(`tickets/${tid}/pdf`);
+  if (workerLockOwner) {
+    // Never let an obsolete worker overwrite the replacement job pointer.
+    await patchCurrentPdfWorkerTicket_(failureTicketRef, jid, failurePatch);
+  } else {
+    await failureTicketRef.update(failurePatch);
+  }
+
+  if (!workerLockOwner && jid !== "UNKNOWN") {
     await admin.database().ref(`pdfJobs/${jid}`).update({
       status: "error",
       mode: "failed",
@@ -1505,15 +1559,18 @@ async function markPdfFailureSupportRequired_({
     });
   }
 
-  await notifyPdfGenerationFailureOnce_({
-    ticketId: tid,
-    jobId: jid,
-    rendererId: finalRendererId,
-    ticket: ticketVal,
-    job: jobVal,
-    technicalError: technicalMessage,
-    supportCode,
-  });
+  // State-only fallback must never blindly repeat a possibly sent email.
+  if (!skipNotification) {
+    await notifyPdfGenerationFailureOnce_({
+      ticketId: tid,
+      jobId: jid,
+      rendererId: finalRendererId,
+      ticket: ticketVal,
+      job: jobVal,
+      technicalError: technicalMessage,
+      supportCode,
+    });
+  }
 
   return {
     supportCode,
@@ -2464,7 +2521,7 @@ async function requireAuthUid(req) {
   const h = req.headers.authorization || "";
   const m = String(h).match(/^Bearer\s+(.+)$/i);
   if (!m) throw new Error("Missing Authorization Bearer token");
-  const decoded = await admin.auth().verifyIdToken(m[1]);
+  const decoded = await admin.auth().verifyIdToken(m[1], true);
   if (!decoded?.uid) throw new Error("Invalid auth token");
   return decoded.uid;
 }
@@ -3889,6 +3946,34 @@ function accountTicketPaymentStatus_(ticket = {}) {
 }
 
 
+// A stale primary state must never hide an independent payment signal.
+// Conflicting or malformed financial inputs need review before archiving.
+function accountPaymentNeedsReview_(row, paymentStatus, product) {
+  const p = row.payment || {}, a = row.access || {};
+  const signals = [p.status, a.paymentStatus, row.paymentStatus, p.stripePaymentStatus,
+    row.stripePaymentStatus, a.stripePaymentStatus];
+  if (product === "smd") signals.push(row.status?.overall);
+  if (product === "qr") signals.push(row.status);
+  const settled = v => ["paid","refunded","partially_refunded","succeeded"].includes(
+    String(v || "").trim().toLowerCase());
+  if (!["paid","refunded"].includes(paymentStatus) && signals.some(settled)) return true;
+  const amounts = new Set();
+  for (const data of [p, a, row]) {
+    const unsupported = (product === "smd" && data === row) || (product === "qr" && data === a);
+    if (unsupported && (data.paymentRef || data.paidAt)) return true;
+    for (const [field, scale] of [["amountPaidMinor",1],["amountPaid",100]]) {
+      const raw = data[field];
+      if (raw == null) continue;
+      if (typeof raw !== "number" && !(typeof raw === "string" && /^\d+(?:\.\d+)?$/.test(raw.trim()))) return true;
+      const scaled = Number(raw)*scale, cents = Math.round(scaled);
+      if (!Number.isSafeInteger(cents) || scaled < 0 || Math.abs(scaled-cents)>1e-6 ||
+          (unsupported && cents>0)) return true;
+      amounts.add(cents);
+    }
+  }
+  return amounts.size>1;
+}
+
 function accountTicketFinancialEvidence_(ticket = {}) {
   const access =
     ticket?.access || {};
@@ -3968,6 +4053,11 @@ function accountTicketFinancialEvidence_(ticket = {}) {
 function classifyAccountTicket_(ticket = {}) {
   const paymentStatus =
     accountTicketPaymentStatus_(ticket);
+
+  if (accountPaymentNeedsReview_(ticket, paymentStatus, "msi")) {
+    return { paymentStatus, classification: "REVIEW",
+      reason: "Inconsistent or unsupported financial evidence." };
+  }
 
   const financial =
     accountTicketFinancialEvidence_(ticket);
@@ -4180,6 +4270,11 @@ function classifyAccountSmdOrder_(
       order
     );
 
+  if (accountPaymentNeedsReview_(order, paymentStatus, "smd")) {
+    return { paymentStatus, classification: "REVIEW",
+      reason: "Inconsistent or unsupported financial evidence." };
+  }
+
   const financial =
     accountSmdFinancialEvidence_(
       order
@@ -4367,6 +4462,11 @@ function classifyAccountScannerEntitlement_(
       entitlement
     );
 
+  if (accountPaymentNeedsReview_(entitlement, paymentStatus, "qr")) {
+    return { paymentStatus, classification: "REVIEW",
+      reason: "Inconsistent or unsupported financial evidence." };
+  }
+
   const financial =
     accountScannerEntitlementFinancialEvidence_(
       entitlement
@@ -4389,6 +4489,32 @@ function classifyAccountScannerEntitlement_(
     };
   }
 
+
+  // resolveOwnerScannerCheckout_ records this state after checking Stripe
+  // session ownership, project, entitlement, expiry and unpaid status.
+  // Never infer non-payment from expiry of a previously activated plan.
+  if (paymentStatus === "expired") {
+    const p = entitlement.payment || {};
+    const session = typeof p.checkoutSessionId === "string" ? p.checkoutSessionId : "";
+    const consistent = entitlement.status === "checkout_expired" &&
+      entitlement.paymentStatus === "expired" && p.status === "expired" &&
+      entitlement.paymentProvider === "stripe" && p.provider === "stripe" &&
+      typeof entitlement.ownerUid === "string" && !!entitlement.ownerUid.trim() &&
+      p.checkoutCreatedBy === entitlement.ownerUid &&
+      ((p.mode === "stripe_test" && /^cs_test_[a-zA-Z0-9]+$/.test(session)) ||
+       (p.mode === "stripe_live" && /^cs_live_[a-zA-Z0-9]+$/.test(session))) &&
+      entitlement.validFrom == null && entitlement.validTo == null &&
+      [p, entitlement].every(row =>
+        (row.stripePaymentStatus == null || row.stripePaymentStatus === "unpaid") &&
+        [row.amountPaidMinor,row.amountPaid,row.paidAt].every(v => v == null || v === 0) &&
+        [row.paymentRef,row.paymentIntentId,row.stripePaymentIntentId,row.chargeId,
+          row.refundedAt,row.refundId,row.activatedAt].every(v => v == null));
+    if (consistent) {
+      return { paymentStatus, classification: "DELETE",
+        reason: "Expired unpaid MSI QR Stripe checkout without activation or payment evidence.",
+        ...financial };
+    }
+  }
 
   const deleteStatuses =
     new Set([
@@ -5559,6 +5685,7 @@ function buildCrossProductFinancialArchivePreview_(
 
 
     const amountPaidMinor =
+      classification.amountPaidMinor ||
       Math.max(
         0,
         Number(
@@ -5698,6 +5825,7 @@ function buildCrossProductFinancialArchivePreview_(
 
 
     const amountPaidMinor =
+      classification.amountPaidMinor ||
       Math.max(
         0,
         Number(
@@ -5898,6 +6026,7 @@ function buildRetainedCommercialArchivePreview_(
 
 
     const amountPaidMinor =
+      classification.amountPaidMinor ||
       Math.max(
         0,
 
@@ -8439,9 +8568,7 @@ exports.planAccountDeletion =
 
         const inventoryResult =
 
-          await buildAccountDeletionInventory_(
-            uid
-          );
+          await buildAccountDeletionInventory_(uid, accountManualDriveNewPlansEnabled_());
 
 
         const plan =
@@ -8626,7 +8753,7 @@ exports.prepareAccountDeletion =
 
       // ADD — Full inventory for high-volume accounts exceeds 256 MiB.
       memory: "512MiB",
-    // ADD — required for read-only Workspace GAS Drive inventory.
+      // ADD — required for read-only Workspace GAS Drive inventory.
       secrets: [MSI_DRIVE_DELETE_SECRET],
 
     },
@@ -8693,6 +8820,9 @@ exports.prepareAccountDeletion =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         await requireValidAppCheck_(
           req
@@ -8716,9 +8846,7 @@ exports.prepareAccountDeletion =
         // Never trust a deletion manifest from the browser.
 
         const preflightInventory =
-          await buildAccountDeletionInventory_(
-            uid
-          );
+          await buildAccountDeletionInventory_(uid, accountManualDriveNewPlansEnabled_());
 
 
         const preflightPlan =
@@ -8775,9 +8903,7 @@ exports.prepareAccountDeletion =
         // Rebuild AFTER the lock is active.
         // This second plan is the only plan that may be frozen.
         const lockedInventory =
-          await buildAccountDeletionInventory_(
-            uid
-          );
+          await buildAccountDeletionInventory_(uid, accountManualDriveNewPlansEnabled_());
 
 
         const plan =
@@ -9097,6 +9223,9 @@ exports.executeAccountDeletionRtdb =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         // ADD — Select the exact DEV/PROD contract from the deployed project.
         const accountDeletionRuntime =
@@ -9148,697 +9277,7 @@ exports.executeAccountDeletionRtdb =
         }
 
 
-        const uidHash =
-          accountSha256_(
-            uid
-          );
-
-
-        const fs =
-          admin.firestore();
-
-
-        const jobRef =
-          fs
-            .collection(
-              "accountDeletionJobs"
-            )
-            .doc(uidHash);
-
-
-        let jobSnap =
-          await jobRef.get();
-
-
-        if (
-          !jobSnap.exists
-        ) {
-
-          return res
-            .status(404)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Prepared account deletion job was not found.",
-
-            });
-        }
-
-
-        let job =
-          jobSnap.data() || {};
-
-
-        const jobUidHash =
-          String(
-            job.sourceUidHash || ""
-          ).trim();
-
-
-        if (
-          jobUidHash !==
-          uidHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job ownership verification failed.",
-
-            });
-        }
-
-
-        const sourceProjectId =
-          String(
-            job.sourceProjectId || ""
-          ).trim();
-
-
-        if (
-          sourceProjectId !==
-          firebaseProjectId
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job project verification failed.",
-
-            });
-        }
-
-
-        const frozenPlan =
-          job.executionPlan;
-
-
-        if (
-          !frozenPlan ||
-          frozenPlan
-            ?.eligibleForDeletion !== true ||
-          frozenPlan
-            ?.destructive !== false
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion plan is invalid or not eligible.",
-
-            });
-        }
-
-
-        const frozenPlanHash =
-          accountDeletionPlanHash_(
-            frozenPlan
-          );
-
-
-        const storedPlanHash =
-          String(
-            job.planHash || ""
-          ).trim();
-
-
-        if (
-          frozenPlanHash !==
-          storedPlanHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion-plan hash verification failed.",
-
-            });
-        }
-
-
-        let jobStatus =
-          String(
-            job.status || ""
-          ).trim();
-
-
-        // ======================================================
-        // IDEMPOTENT ALREADY-COMPLETE RESULT
-        // ======================================================
-
-        if (
-          [
-            "rtdb_deleted",
-            "executing_firestore",
-            "firestore_deleted",
-            "executing_storage",
-            "storage_deleted",
-            "executing_drive",
-            "drive_deleted",
-            "auth_deleting",
-            "operational_deleted",
-            "auth_pending",
-            "completed",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          // ADD — A delayed/in-flight writer can recreate an exact frozen RTDB
-          // path after the initial atomic delete and after the job advances.
-          // Reconcile only the immutable, validated paths from this job's
-          // frozen plan. Never move the durable job status backwards.
-          const reconciliationPaths =
-            accountDeletionRtdbPathsFromPlan_(
-              frozenPlan
-            );
-
-
-          validateAccountDeletionRtdbPaths_(
-            reconciliationPaths
-          );
-
-
-          if (
-            reconciliationPaths.length > 0
-          ) {
-            const reconciliationUpdates = {};
-
-
-            for (
-              const path
-              of reconciliationPaths
-            ) {
-              reconciliationUpdates[path] =
-                null;
-            }
-
-
-            await rtdb
-              .ref()
-              .update(
-                reconciliationUpdates
-              );
-          }
-
-
-          const remainingAfterReconciliation =
-            await accountExistingRtdbPaths_(
-              reconciliationPaths
-            );
-
-
-          await jobRef.update({
-            updatedAt:
-              Date.now(),
-            rtdbLastReconciledAt:
-              Date.now(),
-            rtdbReconciliationCount:
-              admin.firestore.FieldValue.increment(
-                1
-              ),
-            rtdbRemainingAfterReconciliation:
-              remainingAfterReconciliation.length,
-          });
-
-
-          if (
-            remainingAfterReconciliation.length > 0
-          ) {
-            return res
-              .status(409)
-              .json({
-                ok: false,
-                destructive: true,
-                rtdbDeleted: false,
-                retryable: true,
-                error:
-                  "Exact frozen RTDB paths are still settling after reconciliation.",
-                remainingCount:
-                  remainingAfterReconciliation.length,
-                status:
-                  jobStatus,
-              });
-          }
-
-          return res
-            .status(200)
-            .json({
-
-              ok: true,
-
-              destructive:
-                true,
-
-              rtdbDeleted:
-                true,
-
-              alreadyCompleted:
-                true,
-
-              reconciled:
-                true,
-
-              writesPerformed:
-                reconciliationPaths.length,
-
-              status:
-                jobStatus,
-
-            });
-        }
-
-
-        if (
-          ![
-            "prepared",
-            "executing_rtdb",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                `Deletion job is in unsupported state: ${jobStatus}`,
-
-            });
-        }
-
-
-        // ======================================================
-        // LAST LIVE REVALIDATION
-        //
-        // Only while status is still "prepared".
-        //
-        // Once RTDB execution has begun, retries use the frozen
-        // plan because live data may already be disappearing.
-        // ======================================================
-
-        if (
-          jobStatus ===
-          "prepared"
-        ) {
-
-          const currentInventory =
-            await buildAccountDeletionInventory_(
-              uid
-            );
-
-
-          const currentPlan =
-            await buildAccountDeletionPlan_(
-              uid,
-              currentInventory
-            );
-
-
-          if (
-            currentPlan
-              ?.eligibleForDeletion !== true
-          ) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Account is no longer eligible for deletion.",
-
-                blockers:
-                  Array.isArray(
-                    currentPlan
-                      ?.blockers
-                  )
-                    ? currentPlan.blockers
-                    : [],
-
-              });
-          }
-
-
-          const currentPlanHash =
-            accountDeletionPlanHash_(
-              currentPlan
-            );
-
-
-          if (
-            currentPlanHash !==
-            storedPlanHash
-          ) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Account data changed after deletion preparation. Prepare a new deletion plan.",
-
-              });
-          }
-        }
-
-
-        // ======================================================
-        // EXTRACT + VALIDATE EXACT RTDB PATHS
-        // ======================================================
-
-        const rtdbPaths =
-          accountDeletionRtdbPathsFromPlan_(
-            frozenPlan
-          );
-
-
-        validateAccountDeletionRtdbPaths_(
-          rtdbPaths
-        );
-
-
-        const rtdbPathHash =
-          accountSha256_(
-            JSON.stringify(
-              rtdbPaths
-            )
-          );
-
-
-        // ======================================================
-        // CLAIM EXECUTION
-        //
-        // Transaction protects against competing calls.
-        // ======================================================
-
-        const claimResult =
-          await fs.runTransaction(
-
-            async (tx) => {
-
-              const snap =
-                await tx.get(
-                  jobRef
-                );
-
-
-              if (!snap.exists) {
-
-                const err =
-                  new Error(
-                    "Deletion job disappeared before execution."
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-
-
-              const current =
-                snap.data() || {};
-
-
-              const currentStatus =
-                String(
-                  current.status || ""
-                ).trim();
-
-
-              if (
-                currentStatus ===
-                "rtdb_deleted"
-              ) {
-
-                return {
-                  alreadyCompleted:
-                    true,
-                };
-              }
-
-
-              if (
-                ![
-                  "prepared",
-                  "executing_rtdb",
-                ].includes(
-                  currentStatus
-                )
-              ) {
-
-                const err =
-                  new Error(
-                    `Deletion job cannot enter RTDB execution from state: ${currentStatus}`
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-
-
-              if (
-                String(
-                  current.planHash || ""
-                ).trim() !==
-                storedPlanHash
-              ) {
-
-                const err =
-                  new Error(
-                    "Deletion job plan hash changed before execution."
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-
-
-              if (
-                currentStatus ===
-                "prepared"
-              ) {
-
-                tx.update(
-                  jobRef,
-                  {
-
-                    status:
-                      "executing_rtdb",
-
-                    executionStartedAt:
-                      Date.now(),
-
-                    updatedAt:
-                      Date.now(),
-
-                    rtdbPathCountPlanned:
-                      rtdbPaths.length,
-
-                    rtdbPathHash,
-
-                  }
-                );
-              }
-
-
-              return {
-                alreadyCompleted:
-                  false,
-              };
-            }
-          );
-
-
-        if (
-          claimResult
-            ?.alreadyCompleted === true
-        ) {
-
-          return res
-            .status(200)
-            .json({
-
-              ok: true,
-
-              destructive:
-                true,
-
-              rtdbDeleted:
-                true,
-
-              alreadyCompleted:
-                true,
-
-              writesPerformed:
-                0,
-
-              status:
-                "rtdb_deleted",
-
-            });
-        }
-
-
-        // ======================================================
-        // ATOMIC RTDB MULTI-LOCATION DELETE
-        // ======================================================
-
-        if (
-          rtdbPaths.length > 0
-        ) {
-
-          const updates = {};
-
-
-          for (
-            const path
-            of rtdbPaths
-          ) {
-
-            updates[path] =
-              null;
-          }
-
-
-          await rtdb
-            .ref()
-            .update(
-              updates
-            );
-        }
-
-
-        // ======================================================
-        // MARK STAGE COMPLETE
-        // ======================================================
-
-        await jobRef.update({
-
-          status:
-            "rtdb_deleted",
-
-          rtdbDeletedAt:
-            Date.now(),
-
-          updatedAt:
-            Date.now(),
-
-          rtdbPathCountDeleted:
-            rtdbPaths.length,
-
-          rtdbPathHash,
-
-        });
-
-
-        console.log(
-
-          "[accountDeletion][executeRtdb] completed",
-
-          {
-
-            projectId:
-              firebaseProjectId,
-
-            rtdbPathCount:
-              rtdbPaths.length,
-
-            planHash:
-              storedPlanHash,
-
-          }
-
-        );
-
-
-        return res
-          .status(200)
-          .json({
-
-            ok: true,
-
-            destructive:
-              true,
-
-            rtdbDeleted:
-              true,
-
-            alreadyCompleted:
-              false,
-
-            rtdbPathCount:
-              rtdbPaths.length,
-
-            rtdbPathHash,
-
-            retainedFinancialArchiveDeleted:
-              false,
-
-            firestoreDeleted:
-              false,
-
-            storageDeleted:
-              false,
-
-            authDeleted:
-              false,
-
-            status:
-              "rtdb_deleted",
-
-          });
-
+        return await deletionRtdb_(uid,res);
 
       } catch (err) {
 
@@ -10002,6 +9441,9 @@ exports.executeAccountDeletionFirestore =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         // ADD — Select the exact DEV/PROD contract from the deployed project.
         const accountDeletionRuntime =
@@ -10053,695 +9495,7 @@ exports.executeAccountDeletionFirestore =
         }
 
 
-        const uidHash =
-          accountSha256_(
-            uid
-          );
-
-
-        const fs =
-          admin.firestore();
-
-
-        const jobRef =
-          fs
-            .collection(
-              "accountDeletionJobs"
-            )
-            .doc(uidHash);
-
-
-        let jobSnap =
-          await jobRef.get();
-
-
-        if (
-          !jobSnap.exists
-        ) {
-
-          return res
-            .status(404)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Prepared account deletion job was not found.",
-
-            });
-        }
-
-
-        let job =
-          jobSnap.data() || {};
-
-
-        if (
-          String(
-            job.sourceUidHash || ""
-          ).trim() !==
-          uidHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job ownership verification failed.",
-
-            });
-        }
-
-
-        if (
-          String(
-            job.sourceProjectId || ""
-          ).trim() !==
-          firebaseProjectId
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job project verification failed.",
-
-            });
-        }
-
-
-        const frozenPlan =
-          job.executionPlan;
-
-
-        if (
-          !frozenPlan ||
-          frozenPlan
-            ?.eligibleForDeletion !== true
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion plan is invalid.",
-
-            });
-        }
-
-
-        const storedPlanHash =
-          String(
-            job.planHash || ""
-          ).trim();
-
-
-        const calculatedPlanHash =
-          accountDeletionPlanHash_(
-            frozenPlan
-          );
-
-
-        if (
-          !storedPlanHash ||
-          storedPlanHash !==
-          calculatedPlanHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion-plan hash verification failed.",
-
-            });
-        }
-
-
-        let jobStatus =
-          String(
-            job.status || ""
-          ).trim();
-
-
-        // ======================================================
-        // IDEMPOTENT COMPLETION
-        // ======================================================
-
-        if (
-          [
-            "firestore_deleted",
-            "executing_storage",
-            "storage_deleted",
-            "executing_drive",
-            "drive_deleted",
-            "auth_deleting",
-            "operational_deleted",
-            "auth_pending",
-            "completed",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          return res
-            .status(200)
-            .json({
-
-              ok: true,
-
-              destructive:
-                true,
-
-              firestoreOperationalDeleted:
-                true,
-
-              alreadyCompleted:
-                true,
-
-              writesPerformed:
-                0,
-
-              status:
-                jobStatus,
-
-            });
-        }
-
-
-        if (
-          ![
-            "rtdb_deleted",
-            "executing_firestore",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                `Firestore deletion cannot run from state: ${jobStatus}`,
-
-            });
-        }
-
-
-        // ======================================================
-        // RETAINED FINANCIAL ARCHIVE MUST STILL BE HEALTHY
-        // ======================================================
-
-        const retentionBefore =
-          await verifyFrozenAccountRetentionArchive_(
-            uid,
-            frozenPlan
-          );
-
-
-        if (
-          retentionBefore
-            ?.verified !== true
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Retained financial archive verification failed before Firestore deletion.",
-
-              retentionVerification:
-                retentionBefore,
-
-            });
-        }
-
-
-        let submissionPaths = [];
-
-
-        // ======================================================
-        // FIRST EXECUTION:
-        // Resolve exact ticket_submissions docs and freeze them.
-        // ======================================================
-
-        if (
-          jobStatus ===
-          "rtdb_deleted"
-        ) {
-
-          const resolved =
-            await resolveFrozenTicketSubmissionPaths_(
-              frozenPlan
-            );
-
-
-          submissionPaths =
-            resolved.paths;
-
-
-          validateAccountDeletionFirestorePaths_(
-            submissionPaths
-          );
-
-
-          const submissionPathHash =
-            accountSha256_(
-              JSON.stringify(
-                submissionPaths
-              )
-            );
-
-
-          await fs.runTransaction(
-
-            async (tx) => {
-
-              const snap =
-                await tx.get(
-                  jobRef
-                );
-
-
-              if (!snap.exists) {
-
-                const err =
-                  new Error(
-                    "Deletion job disappeared before Firestore execution."
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-
-
-              const current =
-                snap.data() || {};
-
-
-              const currentStatus =
-                String(
-                  current.status || ""
-                ).trim();
-
-
-              if (
-                currentStatus ===
-                "rtdb_deleted"
-              ) {
-
-                tx.update(
-                  jobRef,
-                  {
-
-                    status:
-                      "executing_firestore",
-
-                    firestoreExecutionStartedAt:
-                      Date.now(),
-
-                    updatedAt:
-                      Date.now(),
-
-                    firestoreSubmissionDocPaths:
-                      submissionPaths,
-
-                    firestoreSubmissionDocPathHash:
-                      submissionPathHash,
-
-                    firestoreSubmissionDocCountPlanned:
-                      submissionPaths.length,
-
-                  }
-                );
-
-                return;
-              }
-
-
-              if (
-                currentStatus !==
-                "executing_firestore"
-              ) {
-
-                const err =
-                  new Error(
-                    `Deletion job changed state before Firestore execution: ${currentStatus}`
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-            }
-          );
-
-
-          jobSnap =
-            await jobRef.get();
-
-
-          job =
-            jobSnap.data() || {};
-
-
-          jobStatus =
-            String(
-              job.status || ""
-            ).trim();
-        }
-
-
-        // ======================================================
-        // RETRY PATH:
-        // Use only the exact document paths already journaled.
-        // ======================================================
-
-        if (
-          jobStatus ===
-          "executing_firestore"
-        ) {
-
-          submissionPaths =
-            accountPlanUniqueStrings_(
-              job
-                ?.firestoreSubmissionDocPaths
-            ).sort();
-
-
-          validateAccountDeletionFirestorePaths_(
-            submissionPaths
-          );
-
-
-          const calculatedPathHash =
-            accountSha256_(
-              JSON.stringify(
-                submissionPaths
-              )
-            );
-
-
-          const storedPathHash =
-            String(
-              job
-                ?.firestoreSubmissionDocPathHash ||
-              ""
-            ).trim();
-
-
-          if (
-            !storedPathHash ||
-            calculatedPathHash !==
-            storedPathHash
-          ) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Frozen Firestore document-path hash verification failed.",
-
-              });
-          }
-        }
-
-
-        // ======================================================
-        // DELETE ONLY DOCUMENTS THAT STILL EXIST
-        //
-        // Chunked batches make retries safe if a previous call
-        // committed deletions but failed before updating the job.
-        // ======================================================
-
-        let documentsDeleted = 0;
-
-
-        for (
-          let i = 0;
-          i < submissionPaths.length;
-          i += 400
-        ) {
-
-          const chunk =
-            submissionPaths.slice(
-              i,
-              i + 400
-            );
-
-
-          const existingPaths =
-            await accountExistingFirestorePaths_(
-              chunk
-            );
-
-
-          if (
-            existingPaths.length === 0
-          ) {
-            continue;
-          }
-
-
-          const batch =
-            fs.batch();
-
-
-          for (
-            const path
-            of existingPaths
-          ) {
-
-            batch.delete(
-              fs.doc(path)
-            );
-          }
-
-
-          await batch.commit();
-
-
-          documentsDeleted +=
-            existingPaths.length;
-        }
-
-
-        // ======================================================
-        // READ-BACK: ALL FROZEN OPERATIONAL DOCS MUST BE GONE
-        // ======================================================
-
-        const remainingPaths =
-          await accountExistingFirestorePaths_(
-            submissionPaths
-          );
-
-
-        if (
-          remainingPaths.length > 0
-        ) {
-
-          return res
-            .status(500)
-            .json({
-
-              ok: false,
-
-              destructive:
-                true,
-
-              firestoreOperationalDeleted:
-                false,
-
-              authDeleted:
-                false,
-
-              error:
-                "Firestore operational deletion did not remove every frozen document.",
-
-              remainingCount:
-                remainingPaths.length,
-
-            });
-        }
-
-
-        // ======================================================
-        // RETENTION MUST STILL VERIFY AFTER DELETION
-        // ======================================================
-
-        const retentionAfter =
-          await verifyFrozenAccountRetentionArchive_(
-            uid,
-            frozenPlan
-          );
-
-
-        if (
-          retentionAfter
-            ?.verified !== true
-        ) {
-
-          return res
-            .status(500)
-            .json({
-
-              ok: false,
-
-              destructive:
-                true,
-
-              firestoreOperationalDeleted:
-                true,
-
-              authDeleted:
-                false,
-
-              error:
-                "Retained financial archive failed verification after Firestore operational deletion.",
-
-              retentionVerification:
-                retentionAfter,
-
-            });
-        }
-
-
-        // ======================================================
-        // MARK STAGE COMPLETE
-        // ======================================================
-
-        await jobRef.update({
-
-          status:
-            "firestore_deleted",
-
-          firestoreDeletedAt:
-            Date.now(),
-
-          updatedAt:
-            Date.now(),
-
-          firestoreSubmissionDocCountDeleted:
-            submissionPaths.length,
-
-          retainedFinancialArchiveVerifiedAt:
-            Date.now(),
-
-        });
-
-
-        console.log(
-
-          "[accountDeletion][executeFirestore] completed",
-
-          {
-
-            projectId:
-              firebaseProjectId,
-
-            plannedDocumentCount:
-              submissionPaths.length,
-
-            deletedThisCall:
-              documentsDeleted,
-
-            retainedFinancialCount:
-              retentionAfter
-                ?.matchedCount || 0,
-
-          }
-
-        );
-
-
-        return res
-          .status(200)
-          .json({
-
-            ok: true,
-
-            destructive:
-              true,
-
-            firestoreOperationalDeleted:
-              true,
-
-            alreadyCompleted:
-              false,
-
-            plannedDocumentCount:
-              submissionPaths.length,
-
-            documentsDeletedThisCall:
-              documentsDeleted,
-
-            remainingDocumentCount:
-              0,
-
-            retainedFinancialArchiveVerified:
-              true,
-
-            retainedFinancialArchiveCount:
-              retentionAfter
-                ?.matchedCount || 0,
-
-            storageDeleted:
-              false,
-
-            authDeleted:
-              false,
-
-            status:
-              "firestore_deleted",
-
-          });
-
+        return await deletionFirestore_(uid,res);
 
       } catch (err) {
 
@@ -10905,6 +9659,9 @@ exports.executeAccountDeletionStorage =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         // ADD — Select the exact DEV/PROD contract from the deployed project.
         const accountDeletionRuntime =
@@ -10956,763 +9713,7 @@ exports.executeAccountDeletionStorage =
         }
 
 
-        const uidHash =
-          accountSha256_(
-            uid
-          );
-
-
-        const fs =
-          admin.firestore();
-
-
-        const jobRef =
-          fs
-            .collection(
-              "accountDeletionJobs"
-            )
-            .doc(uidHash);
-
-
-        let jobSnap =
-          await jobRef.get();
-
-
-        if (!jobSnap.exists) {
-
-          return res
-            .status(404)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Prepared account deletion job was not found.",
-
-            });
-        }
-
-
-        let job =
-          jobSnap.data() || {};
-
-
-        if (
-          String(
-            job.sourceUidHash || ""
-          ).trim() !==
-          uidHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job ownership verification failed.",
-
-            });
-        }
-
-
-        if (
-          String(
-            job.sourceProjectId || ""
-          ).trim() !==
-          firebaseProjectId
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Deletion job project verification failed.",
-
-            });
-        }
-
-
-        const frozenPlan =
-          job.executionPlan;
-
-
-        if (
-          !frozenPlan ||
-          frozenPlan
-            ?.eligibleForDeletion !== true
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion plan is invalid.",
-
-            });
-        }
-
-
-        const storedPlanHash =
-          String(
-            job.planHash || ""
-          ).trim();
-
-
-        const calculatedPlanHash =
-          accountDeletionPlanHash_(
-            frozenPlan
-          );
-
-
-        if (
-          !storedPlanHash ||
-          storedPlanHash !==
-          calculatedPlanHash
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Frozen deletion-plan hash verification failed.",
-
-            });
-        }
-
-
-        let jobStatus =
-          String(
-            job.status || ""
-          ).trim();
-
-
-        // ======================================================
-        // IDEMPOTENT COMPLETION
-        // ======================================================
-
-        if (
-          [
-            "storage_deleted",
-            "executing_drive",
-            "drive_deleted",
-            "auth_deleting",
-            "operational_deleted",
-            "auth_pending",
-            "completed",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          return res
-            .status(200)
-            .json({
-
-              ok: true,
-
-              destructive:
-                true,
-
-              storageOperationalDeleted:
-                true,
-
-              alreadyCompleted:
-                true,
-
-              objectsDeletedThisCall:
-                0,
-
-              status:
-                jobStatus,
-
-            });
-        }
-
-
-        if (
-          ![
-            "firestore_deleted",
-            "executing_storage",
-          ].includes(
-            jobStatus
-          )
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                `Storage deletion cannot run from state: ${jobStatus}`,
-
-            });
-        }
-
-
-        // ======================================================
-        // RETAINED FINANCIAL ARCHIVE MUST STILL VERIFY
-        // ======================================================
-
-        const retentionBefore =
-          await verifyFrozenAccountRetentionArchive_(
-            uid,
-            frozenPlan
-          );
-
-
-        if (
-          retentionBefore
-            ?.verified !== true
-        ) {
-
-          return res
-            .status(409)
-            .json({
-
-              ok: false,
-
-              destructive:
-                false,
-
-              error:
-                "Retained financial archive verification failed before Storage deletion.",
-
-              retentionVerification:
-                retentionBefore,
-
-            });
-        }
-
-
-        let manifest = null;
-
-
-        // ======================================================
-        // FIRST EXECUTION — FREEZE EXACT STORAGE OBJECTS
-        // ======================================================
-
-        if (
-          jobStatus ===
-          "firestore_deleted"
-        ) {
-
-          manifest =
-            buildFrozenAccountStorageManifest_(
-              uid,
-              frozenPlan
-            );
-
-
-          validateFrozenAccountStorageManifest_(
-            uid,
-            manifest
-          );
-
-
-          const expectedUserUploads =
-            Number(
-              frozenPlan
-                ?.counts
-                ?.storageUserUploads || 0
-            );
-
-
-          const expectedInvitationHtml =
-            Number(
-              frozenPlan
-                ?.counts
-                ?.storageInvitationHtml || 0
-            );
-
-
-          const expectedReferencedImages =
-            Number(
-              frozenPlan
-                ?.counts
-                ?.storageReferencedImages || 0
-            );
-
-
-          if (
-            manifest
-              .userUploads
-              .length !==
-            expectedUserUploads ||
-
-            manifest
-              .generatedInvitationHtml
-              .length !==
-            expectedInvitationHtml ||
-
-            manifest
-              .ticketReferencedImages
-              .length !==
-            expectedReferencedImages
-          ) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Frozen Storage object counts do not match the deletion-plan summary.",
-
-              });
-          }
-
-
-          const manifestHash =
-            accountSha256_(
-              JSON.stringify(
-                accountCanonicalizeForHash_(
-                  manifest
-                )
-              )
-            );
-
-
-          await fs.runTransaction(
-
-            async (tx) => {
-
-              const snap =
-                await tx.get(
-                  jobRef
-                );
-
-
-              if (!snap.exists) {
-
-                const err =
-                  new Error(
-                    "Deletion job disappeared before Storage execution."
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-
-
-              const current =
-                snap.data() || {};
-
-
-              const currentStatus =
-                String(
-                  current.status || ""
-                ).trim();
-
-
-              if (
-                currentStatus ===
-                "firestore_deleted"
-              ) {
-
-                tx.update(
-                  jobRef,
-                  {
-
-                    status:
-                      "executing_storage",
-
-                    storageExecutionStartedAt:
-                      Date.now(),
-
-                    updatedAt:
-                      Date.now(),
-
-                    storageDeletionManifest:
-                      manifest,
-
-                    storageDeletionManifestHash:
-                      manifestHash,
-
-                    storageObjectCountPlanned:
-                      manifest
-                        .allPaths
-                        .length,
-
-                  }
-                );
-
-                return;
-              }
-
-
-              if (
-                currentStatus !==
-                "executing_storage"
-              ) {
-
-                const err =
-                  new Error(
-                    `Deletion job changed state before Storage execution: ${currentStatus}`
-                  );
-
-                err.statusCode = 409;
-
-                throw err;
-              }
-            }
-          );
-
-
-          jobSnap =
-            await jobRef.get();
-
-
-          job =
-            jobSnap.data() || {};
-
-
-          jobStatus =
-            String(
-              job.status || ""
-            ).trim();
-        }
-
-
-        // ======================================================
-        // RETRY — USE ONLY JOURNALED STORAGE MANIFEST
-        // ======================================================
-
-        if (
-          jobStatus ===
-          "executing_storage"
-        ) {
-
-          manifest =
-            job
-              ?.storageDeletionManifest ||
-            null;
-
-
-          if (!manifest) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Frozen Storage deletion manifest is missing.",
-
-              });
-          }
-
-
-          validateFrozenAccountStorageManifest_(
-            uid,
-            manifest
-          );
-
-
-          const calculatedManifestHash =
-            accountSha256_(
-              JSON.stringify(
-                accountCanonicalizeForHash_(
-                  manifest
-                )
-              )
-            );
-
-
-          const storedManifestHash =
-            String(
-              job
-                ?.storageDeletionManifestHash ||
-              ""
-            ).trim();
-
-
-          if (
-            !storedManifestHash ||
-            calculatedManifestHash !==
-            storedManifestHash
-          ) {
-
-            return res
-              .status(409)
-              .json({
-
-                ok: false,
-
-                destructive:
-                  false,
-
-                error:
-                  "Frozen Storage manifest hash verification failed.",
-
-              });
-          }
-        }
-
-
-        const allPaths =
-          accountPlanUniqueStrings_(
-            manifest?.allPaths
-          ).sort();
-
-
-        // ======================================================
-        // DELETE ONLY OBJECTS THAT STILL EXIST
-        // ======================================================
-
-        const existingBefore =
-          await accountExistingStoragePaths_(
-            allPaths
-          );
-
-
-        let objectsDeleted = 0;
-
-
-        for (
-          const path
-          of existingBefore
-        ) {
-
-          try {
-
-            await bucket
-              .file(path)
-              .delete();
-
-
-            objectsDeleted += 1;
-
-          } catch (err) {
-
-            const code =
-              Number(
-                err?.code || 0
-              );
-
-
-            // Retry-safe if another attempt already removed it.
-            if (
-              code === 404
-            ) {
-              continue;
-            }
-
-
-            throw err;
-          }
-        }
-
-
-        // ======================================================
-        // READ-BACK — EVERY FROZEN STORAGE OBJECT MUST BE GONE
-        // ======================================================
-
-        const remaining =
-          await accountExistingStoragePaths_(
-            allPaths
-          );
-
-
-        if (
-          remaining.length > 0
-        ) {
-
-          return res
-            .status(500)
-            .json({
-
-              ok: false,
-
-              destructive:
-                true,
-
-              storageOperationalDeleted:
-                false,
-
-              remainingObjectCount:
-                remaining.length,
-
-              authDeleted:
-                false,
-
-              error:
-                "Storage deletion did not remove every frozen object.",
-
-            });
-        }
-
-
-        // ======================================================
-        // RETENTION MUST STILL VERIFY AFTER STORAGE DELETION
-        // ======================================================
-
-        const retentionAfter =
-          await verifyFrozenAccountRetentionArchive_(
-            uid,
-            frozenPlan
-          );
-
-
-        if (
-          retentionAfter
-            ?.verified !== true
-        ) {
-
-          return res
-            .status(500)
-            .json({
-
-              ok: false,
-
-              destructive:
-                true,
-
-              storageOperationalDeleted:
-                true,
-
-              authDeleted:
-                false,
-
-              error:
-                "Retained financial archive failed verification after Storage deletion.",
-
-              retentionVerification:
-                retentionAfter,
-
-            });
-        }
-
-
-        // ======================================================
-        // MARK STAGE COMPLETE
-        // ======================================================
-
-        await jobRef.update({
-
-          status:
-            "storage_deleted",
-
-          storageDeletedAt:
-            Date.now(),
-
-          updatedAt:
-            Date.now(),
-
-          storageObjectCountDeleted:
-            allPaths.length,
-
-          retainedFinancialArchiveVerifiedAt:
-            Date.now(),
-
-        });
-
-
-        console.log(
-
-          "[accountDeletion][executeStorage] completed",
-
-          {
-
-            projectId:
-              firebaseProjectId,
-
-            plannedObjectCount:
-              allPaths.length,
-
-            deletedThisCall:
-              objectsDeleted,
-
-            retainedFinancialCount:
-              retentionAfter
-                ?.matchedCount || 0,
-
-          }
-
-        );
-
-
-        return res
-          .status(200)
-          .json({
-
-            ok: true,
-
-            destructive:
-              true,
-
-            storageOperationalDeleted:
-              true,
-
-            alreadyCompleted:
-              false,
-
-            plannedObjectCount:
-              allPaths.length,
-
-            objectsExistingBefore:
-              existingBefore.length,
-
-            objectsDeletedThisCall:
-              objectsDeleted,
-
-            remainingObjectCount:
-              0,
-
-            retainedFinancialArchiveVerified:
-              true,
-
-            retainedFinancialArchiveCount:
-              retentionAfter
-                ?.matchedCount || 0,
-
-            authDeleted:
-              false,
-
-            status:
-              "storage_deleted",
-
-          });
-
+        return await deletionStorage_(uid,res);
 
       } catch (err) {
 
@@ -11863,6 +9864,9 @@ exports.executeAccountDeletionDrive =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         // ADD — Select the exact DEV/PROD contract from the deployed project.
         const accountDeletionRuntime =
@@ -12037,6 +10041,7 @@ exports.executeAccountDeletionDrive =
         if (
           [
             "drive_deleted",
+            "drive_handover_ready",
             "auth_deleting",
             "completed",
           ].includes(
@@ -12048,7 +10053,8 @@ exports.executeAccountDeletionDrive =
             .json({
               ok: true,
               destructive: true,
-              driveOperationalDeleted: true,
+              driveOperationalDeleted: !accountManualDrivePlan_(frozenPlan),
+              manualDriveCleanup: accountManualDrivePlan_(frozenPlan),
               alreadyCompleted: true,
               objectsDeletedThisCall: 0,
               status:
@@ -12103,6 +10109,11 @@ exports.executeAccountDeletionDrive =
             });
         }
 
+
+        if (accountManualDrivePlan_(frozenPlan)) {
+          const handover = await advanceAccountManualDriveHandover_(uid, jobRef, job);
+          return res.status(200).json(handover);
+        }
 
         const manifest =
           accountFrozenDriveManifestFromPlan_(
@@ -12548,11 +10559,11 @@ exports.executeAccountDeletionDrive =
             ) {
               partialUpdate
                 .driveGasPreflightManifestHash =
-                  manifestHash;
+                manifestHash;
 
               partialUpdate
                 .driveGasPreflightVerifiedAt =
-                  Date.now();
+                Date.now();
             }
 
 
@@ -12995,6 +11006,14 @@ exports.verifyAccountDeletionDrive =
             });
         }
 
+
+        if (accountManualDrivePlan_(frozenPlan)) {
+          const {row}=await readAccountManualDriveRequest_(uid,job);
+          const manual=await verifyAccountManualDriveHandover_(uid,job);
+          return res.status(200).json({ok:true,destructive:false,manualDriveCleanup:true,
+            verified:false,handoverVerified:manual.handoverVerified,manualCleanupPending:manual.manualCleanupPending,
+            accessState:row.accessState,cleanupState:row.cleanupState,notificationState:row.notificationState});
+        }
 
         const manifest =
           accountFrozenDriveManifestFromPlan_(
@@ -13462,9 +11481,9 @@ exports.verifyAccountDeletionPreAuth =
           ).trim();
 
 
-        const stageComplete =
-          jobStatus ===
-          "drive_deleted";
+        const stageComplete = accountManualDrivePlan_(frozenPlan)
+          ? jobStatus === 'drive_handover_ready'
+          : jobStatus === 'drive_deleted';
 
 
         // ======================================================
@@ -13640,15 +11659,13 @@ exports.verifyAccountDeletionPreAuth =
         // GOOGLE DRIVE POST-DELETE VERIFICATION
         // ======================================================
 
-        const driveVerification =
-          await verifyFrozenAccountDriveDeleted_(
-            frozenPlan
-          );
-
-
-        const driveClear =
-          driveVerification
-            ?.verified === true;
+        const driveVerification = accountManualDrivePlan_(frozenPlan)
+          ? await verifyAccountManualDriveHandover_(uid, job)
+          : await verifyFrozenAccountDriveDeleted_(frozenPlan);
+        const driveClear = driveVerification?.verified === true;
+        const driveGateSatisfied = accountManualDrivePlan_(frozenPlan)
+          ? driveVerification?.handoverVerified === true
+          : driveClear;
 
 
         // ======================================================
@@ -13712,7 +11729,7 @@ exports.verifyAccountDeletionPreAuth =
           retentionVerification
             ?.verified === true &&
 
-          driveClear &&
+          driveGateSatisfied &&
 
           authUserExists;
 
@@ -13852,11 +11869,7 @@ exports.verifyAccountDeletionPreAuth =
                     ?.plannedObjectCount || 0
                 ),
 
-              remainingObjectCount:
-                Number(
-                  driveVerification
-                    ?.remainingObjectCount || 0
-                ),
+              remainingObjectCount: accountManualDrivePlan_(frozenPlan) ? null : Number(driveVerification?.remainingObjectCount || 0),
 
               lookupErrorCount:
                 Number(
@@ -13864,8 +11877,9 @@ exports.verifyAccountDeletionPreAuth =
                     ?.lookupErrorCount || 0
                 ),
 
-              clear:
-                driveClear,
+              clear: driveClear,
+              handoverVerified: driveVerification?.handoverVerified === true,
+              manualCleanupPending: driveVerification?.manualCleanupPending === true,
 
             },
 
@@ -14181,6 +12195,8 @@ exports.getAccountDeletionStatus =
 
             "drive_deleted",
 
+            "drive_handover_ready",
+
             "auth_deleting",
 
           ]);
@@ -14211,6 +12227,8 @@ exports.getAccountDeletionStatus =
             completed:
               status ===
               "completed",
+            manualDriveCleanupPending: job.manualDriveCleanupPending === true,
+            manualDriveCleanup: accountManualDrivePlan_(job.executionPlan) || !!job.driveCleanupReference,
 
             stages: {
 
@@ -14223,6 +12241,7 @@ exports.getAccountDeletionStatus =
                   "storage_deleted",
                   "executing_drive",
                   "drive_deleted",
+                  "drive_handover_ready",
                   "auth_deleting",
                   "completed",
                 ].includes(status),
@@ -14234,6 +12253,7 @@ exports.getAccountDeletionStatus =
                   "storage_deleted",
                   "executing_drive",
                   "drive_deleted",
+                  "drive_handover_ready",
                   "auth_deleting",
                   "completed",
                 ].includes(status),
@@ -14243,16 +12263,16 @@ exports.getAccountDeletionStatus =
                   "storage_deleted",
                   "executing_drive",
                   "drive_deleted",
+                  "drive_handover_ready",
                   "auth_deleting",
                   "completed",
                 ].includes(status),
 
-              driveComplete:
-                [
-                  "drive_deleted",
-                  "auth_deleting",
-                  "completed",
-                ].includes(status),
+              driveComplete: !accountManualDrivePlan_(job.executionPlan) && !job.driveCleanupReference &&
+                ["drive_deleted", "auth_deleting", "completed"].includes(status),
+              driveHandoverReady: status === 'drive_handover_ready' ||
+                ((accountManualDrivePlan_(job.executionPlan) || !!job.driveCleanupReference) &&
+                 ['auth_deleting','completed'].includes(status)),
 
               authComplete:
                 status ===
@@ -14426,6 +12446,9 @@ exports.executeAccountDeletionAuth =
 
 
       try {
+        if(['myspecialinvitation-dev','myspecialinvitation-1c8dd'].includes(firebaseProjectId))
+          return res.status(409).json({ok:false,error:'Use the single-request account deletion workflow.'});
+
 
         // ADD — Select the exact DEV/PROD contract from the deployed project.
         const accountDeletionRuntime =
@@ -14597,6 +12620,7 @@ exports.executeAccountDeletionAuth =
         if (
           ![
             "drive_deleted",
+            "drive_handover_ready",
             "auth_deleting",
           ].includes(
             jobStatus
@@ -14621,6 +12645,12 @@ exports.executeAccountDeletionAuth =
             });
         }
 
+
+        const manualDrive = accountManualDrivePlan_(job.executionPlan);
+        if ((manualDrive && jobStatus === 'drive_deleted') ||
+            (!manualDrive && jobStatus === 'drive_handover_ready')) {
+          return res.status(409).json({ok:false,authDeleted:false,error:'Drive stage does not match the frozen deletion plan.'});
+        }
 
         // ======================================================
         // FINAL SERVER-SIDE READ-BACK
@@ -15032,6 +13062,11 @@ exports.executeAccountDeletionAuth =
           },
 
 
+          ...(manualDrive ? {
+            driveCleanupReference: uidHash,
+            manualDriveCleanupPending: verification?.googleDrive?.manualCleanupPending === true,
+          } : {}),
+
           retentionStatus:
             "minimal_deletion_audit",
 
@@ -15048,6 +13083,12 @@ exports.executeAccountDeletionAuth =
         await jobRef.set(
           minimalAudit
         );
+        if (manualDrive) {
+          // Auth absence is already verified. Record closure separately; the
+          // pending cleanup request is retained independently of the job audit.
+          try { await recordAccountManualDriveClosed_(uid, job); }
+          catch (_) { console.error('[accountDriveCleanup] closure audit requires review', {reference:uidHash}); }
+        }
 
 
         console.log(
@@ -15097,6 +13138,8 @@ exports.executeAccountDeletionAuth =
 
             accountDeletionCompleted:
               true,
+            manualDriveCleanupPending: manualDrive && verification?.googleDrive?.manualCleanupPending === true,
+            manualDriveCleanup: manualDrive,
 
             authDeleted:
               true,
@@ -15824,9 +13867,325 @@ async function buildAccountCrossProductOperationMap_(
 }
 
 
+// ============================================================================
+// MSI final DEV pilot — manual Google Drive cleanup handover.
+// Permanent Drive deletion is NOT called on this route. Existing exact-deletion
+// plans retain their original contract. No automatic Drive permissions mutation.
+// A privileged operator must attest scope and access containment before Auth can
+// close an account with PDF evidence. Manual completion remains separately tracked.
+// ============================================================================
+const ACCOUNT_MANUAL_DRIVE_ROOT_ = 'accountDriveCleanupRequests';
+const ACCOUNT_MANUAL_DRIVE_EMAIL_ = 'support@myspecialinvitation.com';
+const ACCOUNT_MANUAL_DRIVE_ACTION_ = 'manual_cleanup_handover';
+
+function accountManualDriveError_(message) {
+  const error = new Error(message); error.statusCode=409; return error;
+}
+function accountManualDriveProjectAllowed_() {
+  const dev=firebaseProjectId==='myspecialinvitation-dev';
+  const prod=firebaseProjectId==='myspecialinvitation-1c8dd';
+  if(!(dev||prod) || !pdfRecoveryProjectAllowed_()) return false;
+  const env=process.env;
+  if(prod && (env.ACCOUNT_DELETION_PROJECT!==firebaseProjectId || env.ACCOUNT_BACKGROUND_DEV!==undefined)) return false;
+  if(dev && (env.ACCOUNT_BACKGROUND_PROD!==undefined || (env.ACCOUNT_DELETION_PROJECT!==undefined && env.ACCOUNT_DELETION_PROJECT!==firebaseProjectId))) return false;
+  const options=admin.app().options;
+  return databaseURL===RTDB_URLS[firebaseProjectId] && options.databaseURL===databaseURL &&
+    options.storageBucket===firebaseProjectId+'.firebasestorage.app' &&
+    (!options.projectId || options.projectId===firebaseProjectId);
+}
+function deletionLabel_(){
+  return firebaseProjectId==='myspecialinvitation-dev'?'DEV':'PROD';
+}
+function deletionSite_(){
+  if(!accountManualDriveProjectAllowed_()) throw accountManualDriveError_('Invalid cleanup environment');
+  return deletionLabel_()==='DEV'?'https://myspecialinvitation-dev.web.app':'https://www.myspecialinvitation.com';
+}
+function accountManualDriveRecipient_() {
+  const address=String(process.env.ACCOUNT_DRIVE_CLEANUP_EMAIL||'').trim().toLowerCase();
+  return address===ACCOUNT_MANUAL_DRIVE_EMAIL_ ? address : '';
+}
+function accountManualDriveNewPlansEnabled_() {
+  if (process.env.ACCOUNT_DRIVE_CLEANUP_MODE !== 'manual') return false;
+  if (!accountManualDriveProjectAllowed_() || !accountManualDriveRecipient_()) {
+    throw accountManualDriveError_('Manual Drive cleanup is not enabled for this environment/recipient.');
+  }
+  return true;
+}
+function accountManualDrivePlan_(plan) {
+  return plan?.operations?.googleDrive?.action===ACCOUNT_MANUAL_DRIVE_ACTION_;
+}
+function accountManualDriveIdList_(values, pattern) {
+  const list=accountPlanUniqueStrings_(values).sort();
+  if (list.length>ACCOUNT_INVENTORY_ID_LIMIT_ || list.some(id=>!pattern.test(id))) {
+    throw accountManualDriveError_('Manual Drive cleanup candidate identifiers require review.');
+  }
+  return list;
+}
+function accountManualDriveTicketHints_(ticketsRoot={}, accountEmail='') {
+  const ticketIds=Object.keys(ticketsRoot).sort(), folders=[], files=[], hostEmails=[accountEmail], byTicket=[];
+  const safeFolderLink=link=>{try {return extractDriveFolderIdFromLink_(link);} catch (_) {return '';}};
+  let pdfEvidence=false;
+  const drivePattern=/^[A-Za-z0-9_-]{10,200}$/;
+  for (const ticketId of ticketIds) {
+    const ticket=ticketsRoot[ticketId]||{}, pdf=ticket.pdf||{}, drive=pdf.drive||{};
+    hostEmails.push(ticket.ownerEmail,ticket.access?.ownerEmail);
+    if (Number(ticket.commercial?.pdfQrQuantity||ticket.pdfQrQuantity||ticket.billableTicketQuantity||0)>0) pdfEvidence=true;
+    if (pdf.latestJobId || Number(pdf.requestedCount||0)>0 || Number(pdf.doneCount||0)>0 ||
+        ['queued','running','deferred','quota_wait','ready','done','error','incomplete','failed'].includes(String(pdf.status||'').toLowerCase()) ||
+        pdfAdminHasArtifactRef_(pdf)) pdfEvidence=true;
+    const rawFolders=[drive.ticketFolderId,pdf.ticketFolderId,pdf.folderIdUsed,pdf.driveFolderId,
+      ...[drive.ticketFolderLink,pdf.driveFolderLink,pdf.folderLinkUsed].map(safeFolderLink)];
+    const rawFiles=[pdf.pdfFileId,pdf.fileId,...Object.values(pdf.items||{}).flatMap(row=>[row?.pdfFileId,row?.fileId])];
+    const ticketFolderIds=accountPlanUniqueStrings_(rawFolders.filter(raw=>raw&&drivePattern.test(String(raw)))).sort();
+    const pdfFileIds=accountPlanUniqueStrings_(rawFiles.filter(raw=>raw&&drivePattern.test(String(raw)))).sort();
+    folders.push(...ticketFolderIds); files.push(...pdfFileIds);
+    byTicket.push({ticketId,ticketFolderIds,pdfFileIds});
+    // Missing or malformed ticket-level metadata is not authority to delete.
+    // The operator must independently enumerate folders by ticket identity.
+    if (rawFolders.some(Boolean)||rawFiles.some(Boolean)) pdfEvidence=true;
+  }
+  return {ticketIds,pdfEvidence,ticketFolderIds:accountPlanUniqueStrings_(folders).sort(),pdfFileIds:accountPlanUniqueStrings_(files).sort(),byTicket,
+    hostEmails:accountPlanUniqueStrings_(hostEmails.map(v=>String(v||'').trim().toLowerCase())).sort()};
+}
+function buildAccountManualDriveManifest_(pdfJobs={}, hints={}) {
+  const driveId=/^[A-Za-z0-9_-]{10,200}$/;
+  const key=/^[A-Za-z0-9_-]{1,200}$/;
+  const jobIds=accountManualDriveIdList_(pdfJobs.ids,key);
+  const jobFiles=accountManualDriveIdList_(pdfJobs.uniqueDrivePdfFileIds,driveId);
+  const jobFolders=accountManualDriveIdList_(pdfJobs.uniqueDriveTicketFolderIds,driveId);
+  if (pdfJobs.truncated===true || Number(pdfJobs.count||0)!==jobIds.length ||
+      Number(pdfJobs.uniqueDrivePdfFileCount||0)!==jobFiles.length ||
+      Number(pdfJobs.uniqueDriveTicketFolderCount||0)!==jobFolders.length ||
+      Number(pdfJobs.uniqueReferencedDriveObjectCount||0)!==jobFiles.length+jobFolders.length) {
+    throw accountManualDriveError_('Recorded PDF reference inventory is incomplete; manual handover cannot be frozen.');
+  }
+  if (!Array.isArray(hints.ticketIds)||!Array.isArray(hints.byTicket)) throw accountManualDriveError_('Ticket-side cleanup inventory is missing.');
+  const ticketIds=accountManualDriveIdList_(hints.ticketIds,key);
+  const pdfFileIds=accountManualDriveIdList_([...jobFiles,...(hints.pdfFileIds||[])],driveId);
+  const ticketFolderIds=accountManualDriveIdList_([...jobFolders,...(hints.ticketFolderIds||[])],driveId);
+  if (pdfFileIds.some(id=>ticketFolderIds.includes(id))) throw accountManualDriveError_('Conflicting Drive object classes require review.');
+  const reviewRequired=jobIds.length>0 || pdfFileIds.length>0 || ticketFolderIds.length>0 || hints.pdfEvidence===true;
+  const jobRows=Array.isArray(pdfJobs.artifactManifestByJob)?pdfJobs.artifactManifestByJob:[];
+  if (jobRows.length!==jobIds.length || jobRows.some(row=>!ticketIds.includes(row.ticketId)||!jobIds.includes(row.jobId)) ||
+      new Set(jobRows.map(row=>row.jobId)).size!==jobIds.length || (reviewRequired&&ticketIds.length===0)) {
+    throw accountManualDriveError_('PDF job to ticket ownership mapping is incomplete.');
+  }
+  const ticketCandidates=reviewRequired?ticketIds.map(ticketId=>{
+    const rows=jobRows.filter(row=>row.ticketId===ticketId);
+    const hint=hints.byTicket.find(row=>row.ticketId===ticketId)||{};
+    return {ticketId,pdfJobIds:rows.map(row=>row.jobId).sort(),
+      ticketFolderIds:accountManualDriveIdList_([...(hint.ticketFolderIds||[]),...rows.flatMap(row=>row.ticketFolderIds||[])],driveId),
+      pdfFileIds:accountManualDriveIdList_([...(hint.pdfFileIds||[]),...rows.flatMap(row=>row.pdfFileIds||[])],driveId)};
+  }):[];
+  // Retain only the host addresses necessary for a permission audit. These
+  // never enter the email and are removed after the administrator finishes.
+  const emailPattern=/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+  const hostEmails=reviewRequired?accountManualDriveIdList_((hints.hostEmails||[]).filter(v=>emailPattern.test(v)&&v.length<=254),emailPattern):[];
+  // A no-PDF account has no manual cleanup task; omit its unrelated ticket IDs.
+  return {schemaVersion:1,source:'recorded_candidates_not_drive_verified',reviewRequired,
+    ticketIds:reviewRequired?ticketIds:[],pdfJobIds:jobIds,pdfFileIds,ticketFolderIds,ticketCandidates,hostEmails};
+}
+function accountManualDriveManifestJson_(manifest) {
+  return JSON.stringify(accountCanonicalizeForHash_(manifest));
+}
+function accountManualDriveManifestHash_(manifest) {
+  return accountSha256_(accountManualDriveManifestJson_(manifest));
+}
+function accountManualDriveIdentity_(uid,job) {
+  if (!accountManualDriveProjectAllowed_()) throw accountManualDriveError_('Manual Drive handover is outside the configured environment.');
+  const uidHash=accountSha256_(uid), plan=job?.executionPlan, op=plan?.operations?.googleDrive;
+  if (!accountManualDrivePlan_(plan)||plan.eligibleForDeletion!==true||plan.destructive!==false||
+      job.sourceUidHash!==uidHash||job.sourceProjectId!==firebaseProjectId||
+      !job.planHash||accountDeletionPlanHash_(plan)!==job.planHash) {
+    throw accountManualDriveError_('Frozen manual Drive plan integrity verification failed.');
+  }
+  const manifest=op.candidateManifest;
+  if (!manifest || manifest.schemaVersion!==1 || manifest.source!=='recorded_candidates_not_drive_verified' ||
+      typeof manifest.reviewRequired!=='boolean'||
+      !['ticketIds','pdfJobIds','pdfFileIds','ticketFolderIds','ticketCandidates','hostEmails'].every(k=>Array.isArray(manifest[k]))) {
+    throw accountManualDriveError_('Frozen manual Drive candidate manifest is invalid.');
+  }
+  const manifestJson=accountManualDriveManifestJson_(manifest), manifestHash=accountSha256_(manifestJson);
+  if (manifestHash!==op.candidateManifestHash) throw accountManualDriveError_('Frozen candidate manifest hash mismatch.');
+  return {uidHash,planHash:job.planHash,manifest,manifestJson,manifestHash};
+}
+function accountManualDriveRecordMatches_(row,identity) {
+  return !!row&&row.schemaVersion===1&&row.sourceProjectId===firebaseProjectId&&
+    row.sourceUidHash===identity.uidHash&&row.planHash===identity.planHash&&
+    row.manifestHash===identity.manifestHash&&row.manifestJson===identity.manifestJson&&
+    row.reviewRequired===identity.manifest.reviewRequired;
+}
+async function accountManualDriveAssertLock_(uid) {
+  const lock=await readAccountLifecycleWriteLock_(uid);
+  if (lock.writeLocked!==true || lock.state!==ACCOUNT_LIFECYCLE_LOCK_STATE_DELETION_) {
+    throw accountManualDriveError_('Required account deletion write lock is missing.');
+  }
+}
+function accountManualDriveRef_(uidHash) {
+  return admin.database().ref(`${ACCOUNT_MANUAL_DRIVE_ROOT_}/${uidHash}`);
+}
+async function ensureAccountManualDriveRequest_(uid,job) {
+  const identity=accountManualDriveIdentity_(uid,job);
+  await accountManualDriveAssertLock_(uid);
+  const ref=accountManualDriveRef_(identity.uidHash), now=Date.now();
+  // RTDB uses a canonical JSON string to preserve empty arrays in the hash.
+  // Cross-store ordering: create + read back before the destructive RTDB update.
+  await ref.transaction(cur=>cur==null?{
+    schemaVersion:1,sourceProjectId:firebaseProjectId,sourceUidHash:identity.uidHash,
+    planHash:identity.planHash,manifestHash:identity.manifestHash,manifestJson:identity.manifestJson,
+    reviewRequired:identity.manifest.reviewRequired,
+    candidateTicketCount:identity.manifest.ticketIds.length,
+    candidatePdfJobCount:identity.manifest.pdfJobIds.length,
+    candidateFolderCount:identity.manifest.ticketFolderIds.length,
+    candidatePdfCount:identity.manifest.pdfFileIds.length,
+    accessState:'prepared',cleanupState:'not_ready',notificationState:'not_ready',
+    notificationDueAt:0,notificationAttempts:0,createdAt:now,updatedAt:now,
+  }:cur,undefined,false);
+  const row=(await ref.get()).val();
+  if (!accountManualDriveRecordMatches_(row,identity)||row.accessState!=='prepared') {
+    throw accountManualDriveError_('Durable manual Drive cleanup handover could not be verified before RTDB deletion.');
+  }
+  return row;
+}
+function accountManualDriveAttestationValid_(att,identity,kind) {
+  return !!att&&att.manifestHash===identity.manifestHash&&att.project===firebaseProjectId&&
+    att.scopeVerified===true&&typeof att.reviewedBy==='string'&&att.reviewedBy.trim().length>0&&
+    typeof att.evidence==='string'&&att.evidence.trim().length>=10&&att.evidence.length<=1000&&
+    Number.isSafeInteger(att.reviewedAt)&&att.reviewedAt>0&&att.reviewedAt<=Date.now()+60000&&
+    (kind==='access'?att.accessRestricted===true:att.permanentlyDeletedVerified===true);
+}
+function accountManualDriveAccessReady_(row,identity) {
+  if (!identity.manifest.reviewRequired) return row.accessState==='not_required'&&row.cleanupState==='not_required';
+  return row.accessState==='verified'&&accountManualDriveAttestationValid_(row.accessAttestation,identity,'access')&&
+    (row.cleanupState==='pending'||(row.cleanupState==='verified'&&accountManualDriveAttestationValid_(row.cleanupAttestation,identity,'cleanup')));
+}
+async function readAccountManualDriveRequest_(uid,job) {
+  const identity=accountManualDriveIdentity_(uid,job);
+  const ref=accountManualDriveRef_(identity.uidHash), row=(await ref.get()).val();
+  if (!accountManualDriveRecordMatches_(row,identity)) throw accountManualDriveError_('Manual cleanup record is missing or does not match the frozen plan.');
+  return {identity,ref,row};
+}
+async function advanceAccountManualDriveHandover_(uid,jobRef,job) {
+  await accountManualDriveAssertLock_(uid);
+  const {identity,ref}=await readAccountManualDriveRequest_(uid,job);
+  const now=Date.now();
+  // Handover is activated ONLY after the operational stages and archive check.
+  await ref.transaction(cur=>{
+    if (!accountManualDriveRecordMatches_(cur,identity)||cur.accessState!=='prepared') return cur;
+    return {...cur,accessState:cur.reviewRequired?'pending_review':'not_required',
+      cleanupState:cur.reviewRequired?'pending':'not_required',
+      notificationState:cur.reviewRequired?'pending':'not_required',
+      notificationDueAt:cur.reviewRequired?now:0,readyAt:now,updatedAt:now};
+  },undefined,false);
+  const row=(await ref.get()).val();
+  if (!accountManualDriveRecordMatches_(row,identity)||!row.readyAt) throw accountManualDriveError_('Manual cleanup handover activation unconfirmed.');
+  if (!accountManualDriveAccessReady_(row,identity)) {
+    if (row.accessState!=='pending_review') throw accountManualDriveError_('Manual Drive access review state is invalid.');
+    return {ok:true,status:'storage_deleted',manualDriveCleanup:true,driveCleanupPending:true,
+      driveOperationalDeleted:false,cleanupReference:identity.uidHash};
+  }
+  await admin.firestore().runTransaction(async tx=>{
+    const snap=await tx.get(jobRef), current=snap.data()||{};
+    if (!snap.exists||current.planHash!==identity.planHash||current.sourceUidHash!==identity.uidHash||
+        current.sourceProjectId!==firebaseProjectId||accountDeletionPlanHash_(current.executionPlan)!==identity.planHash) {
+      throw accountManualDriveError_('Deletion job changed during manual Drive handover.');
+    }
+    if (current.status==='drive_handover_ready') return;
+    if (current.status!=='storage_deleted') throw accountManualDriveError_('Manual handover is not in the expected operational stage.');
+    tx.update(jobRef,{status:'drive_handover_ready',driveCleanupReference:identity.uidHash,
+      driveHandoverVerifiedAt:Date.now(),updatedAt:Date.now()});
+  });
+  return {ok:true,status:'drive_handover_ready',manualDriveCleanup:true,driveOperationalDeleted:false,
+    manualCleanupPending:identity.manifest.reviewRequired&&row.cleanupState!=='verified',cleanupReference:identity.uidHash};
+}
+async function verifyAccountManualDriveHandover_(uid,job) {
+  await accountManualDriveAssertLock_(uid);
+  const {identity,row}=await readAccountManualDriveRequest_(uid,job);
+  const accessReady=accountManualDriveAccessReady_(row,identity)&&!!row.readyAt;
+  const cleanupAttested=row.cleanupState==='verified'&&accountManualDriveAttestationValid_(row.cleanupAttestation,identity,'cleanup');
+  return {verified:!identity.manifest.reviewRequired&&accessReady,
+    handoverVerified:accessReady&&['drive_handover_ready','auth_deleting'].includes(job.status),
+    manualCleanupPending:identity.manifest.reviewRequired&&!cleanupAttested,
+    manualCleanupAttested:cleanupAttested,
+    plannedObjectCount:identity.manifest.pdfFileIds.length+identity.manifest.ticketFolderIds.length,
+    remainingObjectCount:null,lookupErrorCount:null};
+}
+async function recordAccountManualDriveClosed_(uid,job) {
+  const {identity,ref}=await readAccountManualDriveRequest_(uid,job);
+  const now=Date.now();
+  await ref.transaction(cur=>{
+    if (!accountManualDriveRecordMatches_(cur,identity)||!accountManualDriveAccessReady_(cur,identity)) return cur;
+    return {...cur,accountClosedAt:cur.accountClosedAt||now,updatedAt:now};
+  },undefined,false);
+  const row=(await ref.get()).val();
+  if (!row?.accountClosedAt||!accountManualDriveRecordMatches_(row,identity)) throw accountManualDriveError_('Manual cleanup account closure audit unconfirmed.');
+}
+function accountManualDriveNotificationHtml_(reference,row) {
+  const fields=[['Environment',row.sourceProjectId],['Cleanup reference',reference],
+    ['Candidate ticket count',row.candidateTicketCount],['Recorded candidate PDF count',row.candidatePdfCount],
+    ['Recorded candidate folder count',row.candidateFolderCount],['Sharing review',row.accessState],
+    ['Account closure',row.accountClosedAt?'Closed':'Not yet confirmed'],['Permanent Drive cleanup',row.cleanupState]];
+  return `<h2>MSI — Google Drive cleanup required</h2><table cellpadding="5" border="1">${fields.map(([k,v])=>`<tr><th align="left">${escHtml_(k)}</th><td>${escHtml_(v??'Unknown')}</td></tr>`).join('')}</table>`+
+    `<p>Operational cleanup has reached the handover stage. <a href="${deletionSite_()}/drive-cleanup-admin.html?ref=${escHtml_(reference)}">Open this cleanup request in MSI ${deletionLabel_()} Administration</a>. Sign in with an authorized MSI administrator account. Candidate IDs are not independently Drive-verified or authorized for deletion.</p>`+
+    '<p>Verify exact ticket ownership and protected HostPdf root scope, inspect all matching folders including trash, and revoke or verify absence of customer/public sharing. Record the access-review attestation; do not wait for permanent deletion to acknowledge containment. New background requests close automatically after verification. If permanent deletion and absence are already verified, confirm both together. Otherwise record permanent cleanup after closure.</p>'+
+    '<p>Never delete the protected root, unrelated objects, or treat inaccessible objects as deleted. No Drive file or invitation token is included in this email.</p>';
+}
+async function runAccountManualDriveNotifications_() {
+  if (!accountManualDriveProjectAllowed_()) return;
+  const recipient=accountManualDriveRecipient_();
+  if (!recipient) { console.error('[accountDriveCleanup] notification recipient not configured'); return; }
+  const now=Date.now();
+  const due=(await admin.database().ref(ACCOUNT_MANUAL_DRIVE_ROOT_).orderByChild('notificationDueAt').startAt(1).endAt(now).limitToFirst(5).get()).val()||{};
+  for (const reference of Object.keys(due)) {
+    if (!/^[a-f0-9]{64}$/.test(reference)) { console.error('[accountDriveCleanup] invalid cleanup reference'); continue; }
+    const ref=accountManualDriveRef_(reference), attemptId=require('crypto').randomBytes(16).toString('hex');
+    const startedAt=Date.now();
+    const claim=await ref.transaction(cur=>{
+      if (!cur||cur.sourceProjectId!==firebaseProjectId||cur.sourceUidHash!==reference||
+          !(Number(cur.notificationDueAt)>0&&Number(cur.notificationDueAt)<=startedAt)) return cur;
+      if (cur.notificationState==='sending') return {...cur,notificationState:'requires_review',notificationDueAt:0,
+        notificationOutcome:'uncertain_previous_send',updatedAt:startedAt};
+      if (cur.notificationState!=='pending') return cur;
+      if (cur.cleanupState==='verified'||cur.cleanupState==='not_required') return {...cur,notificationState:'not_required',notificationDueAt:0,updatedAt:startedAt};
+      if (!cur.reviewRequired||!cur.readyAt||typeof cur.manifestJson!=='string'||accountSha256_(cur.manifestJson)!==cur.manifestHash||
+          !['pending_review','verified'].includes(cur.accessState)||Number(cur.notificationAttempts||0)>=3) {
+        return {...cur,notificationState:'requires_review',notificationDueAt:0,notificationOutcome:'invalid_record_or_attempt_limit',updatedAt:startedAt};
+      }
+      return {...cur,notificationState:'sending',notificationAttemptId:attemptId,
+        notificationAttempts:Number(cur.notificationAttempts||0)+1,notificationStartedAt:startedAt,
+        notificationDueAt:startedAt+600000,updatedAt:startedAt};
+    },undefined,false);
+    const row=claim.snapshot.val();
+    if (!claim.committed||row?.notificationAttemptId!==attemptId||row.notificationState!=='sending') {
+      if(row?.notificationState==='requires_review') console.error('[accountDriveCleanup] notification requires review',{reference});
+      continue;
+    }
+    let outcome;
+    try {
+      const sent=await sendSupportEmail({to:recipient,subject:`[MSI ${deletionLabel_()}] Drive cleanup required — ${reference.slice(0,12)}`,
+        html:accountManualDriveNotificationHtml_(reference,row)});
+      outcome=sent?.data?.id ? {notificationState:'sent',notificationMessageId:sent.data.id,notificationDueAt:0,notificationSentAt:Date.now()} :
+        {notificationState:'requires_review',notificationDueAt:0,notificationOutcome:'delivery_uncertain'};
+    } catch (e) {
+      const http=Number(e?.response?.status||0);
+      outcome=http===429&&row.notificationAttempts<3 ? {notificationState:'pending',notificationDueAt:Date.now()+900000,notificationOutcome:'explicit_rate_limit'} :
+        {notificationState:'requires_review',notificationDueAt:0,notificationOutcome:http===429?'retry_exhausted':'delivery_uncertain'};
+    }
+    const finishedAt=Date.now();
+    const saved=await ref.transaction(cur=>cur?.notificationState==='sending'&&cur.notificationAttemptId===attemptId ?
+      {...cur,...outcome,notificationFinishedAt:finishedAt,updatedAt:finishedAt}:cur,undefined,false);
+    const final=saved.snapshot.val();
+    if (!saved.committed||final?.notificationAttemptId!==attemptId||final.notificationState!==outcome.notificationState||final.notificationFinishedAt!==finishedAt) {
+      console.error('[accountDriveCleanup] notification outcome persistence unconfirmed',{reference,attemptId});
+    } else if (outcome.notificationState==='requires_review') console.error('[accountDriveCleanup] notification requires review',{reference});
+    else console.log('[accountDriveCleanup] notification outcome',{reference,state:outcome.notificationState});
+  }
+}
+
 async function buildAccountDeletionPlan_(
   uid,
-  inventoryResult = {}
+  inventoryResult = {},
+  frozenDriveAction = null
 ) {
 
   const cleanUid =
@@ -15891,14 +14250,18 @@ async function buildAccountDeletionPlan_(
   // ADD — Re-verify the exact Google Drive objects while
   // building the deletion plan. Read-only and fail-closed.
   // Uses the SAME canonical verifier as inspectAccountDriveArtifacts.
-    const driveVerification =
-    await verifyAccountDriveArtifactsForPlan_(
-      pdfJobs,
-
-      accountSha256_(
-        cleanUid
-      )
-    );
+  const manualDriveMode = frozenDriveAction === 'manual_cleanup_handover' ||
+    (frozenDriveAction === null && accountManualDriveNewPlansEnabled_());
+  const manualDriveManifest = manualDriveMode
+    ? buildAccountManualDriveManifest_(pdfJobs, dependentData.manualDriveTicketHints)
+    : null;
+  const driveVerification = manualDriveMode
+    ? {inventoryConsistent:true, verified:false, safeForExactDeletion:false,
+       pdfFileIds:manualDriveManifest.pdfFileIds, ticketFolderIds:manualDriveManifest.ticketFolderIds,
+       referenceCount:manualDriveManifest.pdfFileIds.length+manualDriveManifest.ticketFolderIds.length,
+       inventoryUniqueObjectCount:manualDriveManifest.pdfFileIds.length+manualDriveManifest.ticketFolderIds.length,
+       exactDeletionObjectCount:0}
+    : await verifyAccountDriveArtifactsForPlan_(pdfJobs, accountSha256_(cleanUid));
 
 
   const drivePdfFileIds =
@@ -15956,10 +14319,10 @@ async function buildAccountDeletionPlan_(
   // MSI Firebase projects. Any accidental deployment elsewhere fails closed.
   const driveExecutorImplemented =
     !!ACCOUNT_DELETION_RUNTIME_BY_PROJECT_[
-      String(
-        firebaseProjectId ||
-        ""
-      ).trim()
+    String(
+      firebaseProjectId ||
+      ""
+    ).trim()
     ];
 
 
@@ -16252,12 +14615,9 @@ async function buildAccountDeletionPlan_(
   // ==========================================================
 
   if (
-    driveVerification
-      ?.inventoryConsistent !== true ||
-    (
-      driveReferenceCount > 0 &&
-      driveVerification
-        ?.safeForExactDeletion !== true
+    !manualDriveMode && (
+      driveVerification?.inventoryConsistent !== true ||
+      (driveReferenceCount > 0 && driveVerification?.safeForExactDeletion !== true)
     )
   ) {
     blockers.push({
@@ -16798,7 +15158,15 @@ async function buildAccountDeletionPlan_(
       // No Drive deletion is performed by the planner.
       // ======================================================
 
-      googleDrive: {
+      googleDrive: manualDriveMode ? {
+        action: 'manual_cleanup_handover',
+        candidateManifest: manualDriveManifest,
+        candidateManifestHash: accountManualDriveManifestHash_(manualDriveManifest),
+        verified: false,
+        safeForExactDeletion: false,
+        // This is a candidate inventory, not an authorized deletion manifest.
+        expectedUniqueObjectCount: 0,
+      } : {
         action:
           driveUniqueObjectCount > 0
             ? "delete_exact_drive_objects"
@@ -17312,7 +15680,25 @@ async function verifyFrozenAccountRetentionArchive_(
     unexpectedTicketIds.length;
 
 
-  const verified =
+  // Bind the immutable SMD/QR archive to the signed-off plan, even after source removal.
+  const crossRows=[];
+  let crossValid=true;
+  for(const doc of relatedSnap.docs){
+    const row=doc.data() || {};
+    if(row.recordType==='msi_invitation_financial') continue;
+    if(!['smd_financial','msiqr_entitlement_financial'].includes(row.recordType) || !row.record){
+      crossValid=false;
+      continue;
+    }
+    const identity=accountCrossProductRetentionIdentity_(row.record);
+    crossValid=crossValid && identity.documentId===doc.id && identity.recordType===row.recordType &&
+      identity.sourceRecordId===row.sourceRecordId && row.sourceProjectId===firebaseProjectId &&
+      row.policyVersion===ACCOUNT_LIFECYCLE_POLICY_VERSION_ && row.retentionStatus==='retained_financial' &&
+      row.recordHash===accountRetentionRecordHash_(row.record);
+    crossRows.push(row.record);
+  }
+  const verified = crossValid && (frozenPlan.crossRetentionDigest===undefined ?
+    crossRows.length===0 : frozenPlan.crossRetentionDigest===deletionCrossDigest_(crossRows)) &&
 
     matchedCount ===
     expectedTicketIds.length &&
@@ -17334,6 +15720,7 @@ async function verifyFrozenAccountRetentionArchive_(
     expectedCount:
       expectedTicketIds.length,
 
+    crossProductCount:crossRows.length,
     matchedCount,
 
     missingCount,
@@ -18402,15 +16789,13 @@ async function verifyFrozenDeletionBeforeAuth_(
   // GOOGLE DRIVE
   // ==========================================================
 
-  const driveVerification =
-    await verifyFrozenAccountDriveDeleted_(
-      frozenPlan
-    );
-
-
-  const driveClear =
-    driveVerification
-      ?.verified === true;
+  const driveVerification = accountManualDrivePlan_(frozenPlan)
+    ? await verifyAccountManualDriveHandover_(cleanUid, job)
+    : await verifyFrozenAccountDriveDeleted_(frozenPlan);
+  const driveClear = driveVerification?.verified === true;
+  const driveGateSatisfied = accountManualDrivePlan_(frozenPlan)
+    ? driveVerification?.handoverVerified === true
+    : driveClear;
 
 
   // ==========================================================
@@ -18439,7 +16824,7 @@ async function verifyFrozenDeletionBeforeAuth_(
     retentionVerification
       ?.verified === true &&
 
-    driveClear;
+    driveGateSatisfied;
 
 
   return {
@@ -18501,6 +16886,7 @@ async function verifyFrozenDeletionBeforeAuth_(
         retentionVerification
           ?.expectedCount || 0,
 
+      crossProductCount:retentionVerification.crossProductCount,
       matchedCount:
         retentionVerification
           ?.matchedCount || 0,
@@ -18524,11 +16910,7 @@ async function verifyFrozenDeletionBeforeAuth_(
             ?.plannedObjectCount || 0
         ),
 
-      remainingObjectCount:
-        Number(
-          driveVerification
-            ?.remainingObjectCount || 0
-        ),
+      remainingObjectCount: accountManualDrivePlan_(frozenPlan) ? null : Number(driveVerification?.remainingObjectCount || 0),
 
       lookupErrorCount:
         Number(
@@ -18536,8 +16918,9 @@ async function verifyFrozenDeletionBeforeAuth_(
             ?.lookupErrorCount || 0
         ),
 
-      clear:
-        driveClear,
+      clear: driveClear,
+      handoverVerified: driveVerification?.handoverVerified === true,
+      manualCleanupPending: driveVerification?.manualCleanupPending === true,
 
     },
 
@@ -18755,7 +17138,7 @@ async function callAccountDeletionDriveGasInventory_({
 
     if (
       returnedFolderIds.length !==
-        batchFolderIds.length ||
+      batchFolderIds.length ||
       returnedFolderIds.some(
         (folderId, index) =>
           folderId !== batchFolderIds[index]
@@ -19082,8 +17465,8 @@ async function callAccountDeletionDriveGasInventoryBatch_({
           lastRequestError?.name === "AbortError"
             ? "request timed out"
             : lastRequestError?.message ||
-              lastRequestError ||
-              "unknown request failure"
+            lastRequestError ||
+            "unknown request failure"
         )}`
       );
 
@@ -19475,8 +17858,8 @@ async function callAccountDeletionDriveGas_({
           lastRequestError?.name === "AbortError"
             ? "request timed out"
             : lastRequestError?.message ||
-              lastRequestError ||
-              "unknown request failure"
+            lastRequestError ||
+            "unknown request failure"
         )}`
       );
 
@@ -19532,10 +17915,10 @@ async function callAccountDeletionDriveGas_({
     const completionContractValid =
       payload.complete === false
         ? payload.retryable === true &&
-          Number.isFinite(
-            remainingObjectCount
-          ) &&
-          remainingObjectCount >= 0
+        Number.isFinite(
+          remainingObjectCount
+        ) &&
+        remainingObjectCount >= 0
         : remainingObjectCount === 0;
 
 
@@ -19543,7 +17926,7 @@ async function callAccountDeletionDriveGas_({
       payload.complete === false &&
       payload.preflightVerified === true &&
       String(payload.batchKind || "") ===
-        "preflight" &&
+      "preflight" &&
       payload.destructive === false;
 
 
@@ -21281,7 +19664,7 @@ async function requireRecentAccountAuth_(
     await admin
       .auth()
       .verifyIdToken(
-        idToken
+        idToken, true
       );
 
 
@@ -21364,7 +19747,9 @@ async function requireRecentAccountAuth_(
 
 async function prepareAccountDeletionJob_(
   uid,
-  plan
+  plan,
+  background = null,
+  intake = null
 ) {
 
   const cleanUid =
@@ -21514,7 +19899,14 @@ async function prepareAccountDeletionJob_(
 
 
 
-        if (snap.exists) {
+        if (intake) {
+          const live=snap.data();
+          deletionCheck_(live?.status==='requested' && live.lease===intake.lease &&
+            live.dueV3>Date.now()+15000 && live.acceptedAt===background.acceptedAt &&
+            accountDeletionPlanHash_(deletionIntent_(docRef,live))===accountDeletionPlanHash_(intake.intent) &&
+            background.authorization.subject===live.intent.subject && background.authorization.uid===cleanUid &&
+            background.authorization.planHash===planHash,'intake_changed');
+        } else if (snap.exists) {
 
           const existing =
             snap.data() || {};
@@ -21560,6 +19952,7 @@ async function prepareAccountDeletionJob_(
               "storage_deleted",
               "executing_drive",
               "drive_deleted",
+              "drive_handover_ready",
               "auth_deleting",
               "operational_deleted",
               "auth_pending",
@@ -21596,6 +19989,7 @@ async function prepareAccountDeletionJob_(
           {
 
             schemaVersion: 1,
+            ...(background || {}),
 
             policyVersion:
               ACCOUNT_LIFECYCLE_POLICY_VERSION_,
@@ -21725,7 +20119,7 @@ async function prepareAccountDeletionJob_(
 
 
 
-async function buildAccountDeletionInventory_(uid) {
+async function buildAccountDeletionInventory_(uid, includeManualDriveHints = false) {
   const cleanUid =
     String(uid || "").trim();
 
@@ -22640,6 +21034,8 @@ async function buildAccountDeletionInventory_(uid) {
     await buildAccountDependentDataInventory_(
       ticketsRoot
     );
+  // Read-only candidate hints; no Drive API call. Legacy inventory remains unchanged.
+  if (includeManualDriveHints) dependentDataInventory.manualDriveTicketHints = accountManualDriveTicketHints_(ticketsRoot, accountEmail);
 
   dependentDataInventory.storage =
     await buildAccountStorageInventory_(
@@ -24325,7 +22721,7 @@ exports.inspectAccountDriveArtifacts =
           );
 
 
-               const gasFolderInventory =
+        const gasFolderInventory =
           await callAccountDeletionDriveGasInventory_({
             uidHash,
 
@@ -24609,7 +23005,7 @@ exports.inspectAccountDriveArtifacts =
             // ADD — Exact-ID Firebase verification of every trashed
             // child discovered by the Workspace GAS identity.
             gasTrashedFirebaseInspections:
-            gasTrashedFirebaseInspections,
+              gasTrashedFirebaseInspections,
 
             sourcePdfJobs: {
               count:
@@ -24902,15 +23298,15 @@ async function verifyAccountDriveArtifactsForPlan_(
           exact?.id || ""
         ).trim() === childId &&
         exact?.trashed ===
-          (gasChild?.trashed === true) &&
+        (gasChild?.trashed === true) &&
         exactMimeType ===
-          gasMimeType &&
+        gasMimeType &&
         exactParents.length === 1 &&
         exactParents[0] ===
-          folderId &&
+        folderId &&
         gasParents.length === 1 &&
         gasParents[0] ===
-          folderId;
+        folderId;
 
 
       if (!metadataMatches) {
@@ -25242,284 +23638,7 @@ exports.persistAccountRetentionArchive =
           );
 
 
-        // Rebuild the complete inventory server-side.
-        // Never accept an archive payload from the browser.
-        const result =
-
-          await buildAccountDeletionInventory_(
-            uid
-          );
-
-
-        const ticketClassification =
-
-          result
-
-            ?.inventory
-
-            ?.classification
-
-            ?.tickets ||
-
-          {};
-
-
-        const reviewRequiredCount =
-
-          Number(
-
-            ticketClassification
-
-              ?.reviewRequired
-
-              ?.count ||
-
-            0
-
-          );
-
-
-        if (
-          reviewRequiredCount > 0
-        ) {
-
-          return res
-
-            .status(409)
-
-            .json({
-
-              ok: false,
-
-              destructive: false,
-
-              archivePersisted:
-                false,
-
-              error:
-                "Account has ticket records requiring manual classification review.",
-
-              reviewRequiredCount,
-
-            });
-
-        }
-
-
-        const retainFinancialCount =
-
-          Number(
-
-            ticketClassification
-
-              ?.retainFinancial
-
-              ?.count ||
-
-            0
-
-          );
-
-
-        const preview =
-
-          result
-
-            ?.inventory
-
-            ?.retention
-
-            ?.retainedCommercialArchivePreview ||
-
-          null;
-
-
-        if (
-          !preview ||
-          preview.mode !== "preview_only" ||
-          preview.destructive !== false
-        ) {
-
-          return res
-
-            .status(409)
-
-            .json({
-
-              ok: false,
-
-              destructive: false,
-
-              archivePersisted:
-                false,
-
-              error:
-                "Valid retained-commercial archive preview is unavailable.",
-
-            });
-
-        }
-
-
-        const previewCount =
-
-          Number(
-            preview.count || 0
-          );
-
-
-        if (
-          previewCount !==
-          retainFinancialCount
-        ) {
-
-          return res
-
-            .status(409)
-
-            .json({
-
-              ok: false,
-
-              destructive: false,
-
-              archivePersisted:
-                false,
-
-              error:
-                "Retention preview count does not match RETAIN_FINANCIAL classification.",
-
-              retainFinancialCount,
-
-              previewCount,
-
-            });
-
-        }
-
-
-        // Require successful supporting inventories before
-        // allowing the retention preparation step.
-        const storageQueryError =
-
-          result
-
-            ?.inventory
-
-            ?.dependentData
-
-            ?.storage
-
-            ?.queryError === true;
-
-
-        const firestoreQueryError =
-
-          result
-
-            ?.inventory
-
-            ?.dependentData
-
-            ?.firestore
-
-            ?.queryError === true;
-
-
-        if (
-          storageQueryError ||
-          firestoreQueryError
-        ) {
-
-          return res
-
-            .status(503)
-
-            .json({
-
-              ok: false,
-
-              destructive: false,
-
-              archivePersisted:
-                false,
-
-              error:
-                "Account inventory contains unresolved query errors.",
-
-              storageQueryError,
-
-              firestoreQueryError,
-
-            });
-
-        }
-
-
-        const archiveResult =
-
-          await persistAccountRetentionArchive_(
-            uid,
-            preview
-          );
-
-
-        const legalHoldActive =
-
-          result
-
-            ?.inventory
-
-            ?.retention
-
-            ?.legalHoldActive === true;
-
-
-        console.log(
-
-          "[accountDeletion][retentionArchive] completed",
-
-          {
-
-            projectId:
-              firebaseProjectId,
-
-            expectedCount:
-              archiveResult.expectedCount,
-
-            createdCount:
-              archiveResult.createdCount,
-
-            existingCount:
-              archiveResult.existingCount,
-
-            writesPerformed:
-              archiveResult.writesPerformed,
-
-            legalHoldActive,
-
-          }
-
-        );
-
-
-        return res
-
-          .status(200)
-
-          .json({
-
-            ...archiveResult,
-
-            legalHoldActive,
-
-            // A legal hold does not prevent creating the
-            // retention archive. It WILL prevent future deletion.
-            deletionBlocked:
-              legalHoldActive,
-
-          });
-
+        return await deletionArchive_(uid,res);
 
       } catch (err) {
 
@@ -25631,7 +23750,7 @@ async function requireAuthUserForSmd_(req) {
     throw err;
   }
 
-  const decoded = await admin.auth().verifyIdToken(m[1]);
+  const decoded = await admin.auth().verifyIdToken(m[1], true);
 
   if (!decoded?.uid) {
     const err = new Error("Invalid auth token");
@@ -27653,7 +25772,7 @@ exports.submitAgentPromoRequest = functionsV1
 
 // Load one agent promo request for admin review.
 // This avoids direct client RTDB reads and keeps admin access enforced in backend.
-exports.getAgentPromoRequest = onCall(
+exports.getAgentPromoRequest = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens. 
@@ -27697,7 +25816,7 @@ exports.getAgentPromoRequest = onCall(
 // Reject  => marks request rejected with review metadata only.
 // Reviewing => marks request reviewing with review metadata only.
 // accessScopes is NOT written directly; the existing agentAccounts trigger derives AGENT-PORTAL automatically.
-exports.reviewAgentPromoRequest = onCall(
+exports.reviewAgentPromoRequest = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -32078,8 +30197,25 @@ exports.stripeWebhook = onRequestV2(
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
+    let billingLease, billingUid;
     try {
-      if (event.type === "checkout.session.completed") {
+      if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+        const checkout=event.data.object,meta=checkout.metadata||{};
+        if(meta.firebaseProjectId && meta.firebaseProjectId!==firebaseProjectId)
+          return res.status(200).json({received:true,skipped:'foreign_project'});
+        billingUid=meta.ownerUid;
+        if(!billingUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(billingUid))
+          return res.status(409).send('Payment identity review required');
+        billingLease=await beginAccountWriteLease_(billingUid,'stripe_checkout_completion',120000);
+        const billingPath=deletionStripePath_(checkout,billingUid);
+        const billingRow=(await admin.database().ref(billingPath).get()).val();
+        if(!billingRow || billingRow.ownerUid!==billingUid)
+          return res.status(409).send('Payment ownership review required');
+        if(event.type==='checkout.session.async_payment_succeeded' && checkout.payment_status!=='paid')
+          return res.status(409).send('Payment verification required');
+        if(checkout.payment_status!=='paid' && (billingRow.payment?.status==='paid' ||
+            billingRow.paymentStatus==='paid' || billingRow.access?.paymentStatus==='paid'))
+          return res.status(200).json({received:true,skipped:'already_paid'});
         const session = event.data.object;
         const metadata = session?.metadata || {};
 
@@ -32318,6 +30454,9 @@ exports.stripeWebhook = onRequestV2(
     } catch (err) {
       console.error("[stripeWebhook] handler failed:", err);
       return res.status(500).send("Webhook handler failed");
+    } finally {
+      if(billingLease) await endAccountWriteLease_(billingUid,billingLease.leaseId)
+        .catch(()=>console.error('[stripeWebhook] write lease cleanup pending'));
     }
   }
 );
@@ -33583,7 +31722,7 @@ async function deleteTicketHandler_(req, res) {
       return res.status(401).json({ error: "Missing Authorization Bearer token" });
     }
 
-    const decoded = await admin.auth().verifyIdToken(idToken);
+    const decoded = await admin.auth().verifyIdToken(idToken, true);
     uid = decoded?.uid || null;
 
     if (!uid) {
@@ -34226,12 +32365,15 @@ exports.startPdfJobV2 = onRequestV2(
 
     let authUid = null;
     let writeLease = null;
+    let startLeaseRef = null;
+    let startLeaseOwner = null;
+    const startDeadlineMs = Date.now()+100_000;
 
     try {
       await requireValidAppCheck_(req);
 
       const { ticketId, guestNames } = req.body || {};
-      if (!ticketId) return res.status(400).json({ error: "ticketId required" });
+      if (typeof ticketId !== "string" || !ticketId || ticketId !== ticketId.trim() || /[.#$\[\]\/\x00-\x1f\x7f]/.test(ticketId)) return res.status(400).json({ error: "Valid ticketId required" });
 
       // ✅ HostAdmin auth (Bearer)
       authUid = await requireAuthUid(req);
@@ -34249,8 +32391,7 @@ exports.startPdfJobV2 = onRequestV2(
 
 
 
-      const tVal = tSnap.val() || {};
-      const access = tVal?.access || {};
+      let tVal = tSnap.val() || {};
 
       // ✅ Owner check first
       if (!tVal?.ownerUid || tVal.ownerUid !== authUid) {
@@ -34261,9 +32402,37 @@ exports.startPdfJobV2 = onRequestV2(
       }
 
 
+      // B.2: serialize all job starts and take the authoritative ticket snapshot.
+      startLeaseRef = admin.database().ref(`tickets/${ticketId}`);
+      startLeaseOwner = `start-${require("crypto").randomBytes(16).toString("hex")}`;
+      tVal = await acquirePdfStartLease_(startLeaseRef, authUid, startLeaseOwner);
+      const access = tVal?.access || {};
+
       // Stop host-side restart loops for both the canonical support state
       // and older terminal error records.
       const existingPdfState = tVal?.pdf || {};
+      // An interrupted administrator publication must not be bypassed by
+      // a host restart/repair request while its ticket-level claim exists.
+      if (existingPdfState.adminRecoveryClaim && existingPdfState.adminRecoveryClaim.state!=="published")
+        throw pdfStartConflict_("pdf_admin_recovery_review_required","An administrator recovery requires review.");
+      // B.4: an optional expected job binds a HostAdmin action to its displayed state.
+      const expectedPdfJobId = req.body?.expectedPdfJobId;
+      const resumeExpectedOperationId = req.body?.resumeExpectedOperationId;
+      if (expectedPdfJobId !== undefined && access.expiresAt!=null && (!Number.isFinite(access.expiresAt)||access.expiresAt<=Date.now()))
+        throw pdfStartConflict_("pdf_host_state_changed","Ticket expired.");
+      if (expectedPdfJobId !== undefined &&
+          (typeof expectedPdfJobId !== "string" || expectedPdfJobId !== String(existingPdfState.latestJobId || "")))
+        throw pdfStartConflict_("pdf_host_state_changed", "PDF job changed; refresh its status.");
+      if (resumeExpectedOperationId !== undefined &&
+          (!pdfRecoverySafeKey_(expectedPdfJobId) || !/^[0-9a-f]{32}$/.test(String(resumeExpectedOperationId)) ||
+           typeof resumeExpectedOperationId !== "string" || req.body?.repairMissing === true || req.body?.restartZeroArtifacts === true ||
+           Array.isArray(guestNames)))
+        throw pdfStartConflict_("pdf_host_state_changed", "Invalid scheduling continuation request.");
+      if (resumeExpectedOperationId !== undefined &&
+          (!PDF_RECOVERY_ACTIVE_STATES_.includes(existingPdfState.jobStatus) ||
+           !["requested","generating","running","queued","deferred","quota_wait"].includes(existingPdfState.status) ||
+           ["ready","support_required"].includes(existingPdfState.publicStatus) || existingPdfState.artifactsConfirmed === true))
+        throw pdfStartConflict_("pdf_host_state_changed", "PDF continuation is no longer available.");
       const existingPublicStatus = String(
         existingPdfState.publicStatus || ""
       ).trim().toLowerCase();
@@ -34277,12 +32446,39 @@ exports.startPdfJobV2 = onRequestV2(
       // ADD — A terminal PDF job may be reopened only through the explicit
       // missing-only repair path. Ordinary Generate/Resume requests retain
       // the existing support-required block.
+
+      /*
+      What this changes
+      The backend will recognize two separate recovery requests:
+      - repairMissing: true — existing missing-only repair.
+      - restartZeroArtifacts: true — new recovery for jobs that failed before producing any PDFs.
+      It also prevents both operations from being requested simultaneously.
+      */
+
       const repairMissingRequested =
         req.body?.repairMissing === true;
+
+      const restartZeroArtifactsRequested =
+        req.body?.restartZeroArtifacts === true;
+
+      // Prevent conflicting recovery operations.
+      if (
+        repairMissingRequested &&
+        restartZeroArtifactsRequested
+      ) {
+        return res.status(400).json({
+          ok: false,
+          code: "pdf_recovery_mode_conflict",
+          error: "Choose exactly one PDF recovery mode.",
+        });
+      }
 
       const canonicalSupportRequired =
         existingPublicStatus === "support_required" &&
         existingPdfState.canRetry === false;
+
+      //::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
 
       const legacyTerminalPdfError =
         existingPdfStatus === "error" &&
@@ -34290,8 +32486,10 @@ exports.startPdfJobV2 = onRequestV2(
 
       if (
         (canonicalSupportRequired || legacyTerminalPdfError) &&
-        !repairMissingRequested
+        !repairMissingRequested &&
+        !restartZeroArtifactsRequested
       ) {
+
         const supportJobId = String(
           existingPdfState.latestJobId || "UNKNOWN"
         ).trim() || "UNKNOWN";
@@ -34306,36 +32504,34 @@ exports.startPdfJobV2 = onRequestV2(
           buildPdfPublicFailureMessage_(supportCode)
         ).trim();
 
-        if (!canonicalSupportRequired) {
+        if (!canonicalSupportRequired && supportJobId!=="UNKNOWN" && !/[.#$\[\]\/\x00-\x1f\x7f]/.test(supportJobId)) {
+          const promotionRef=admin.database().ref(`pdfJobs/${supportJobId}`);
+          const promotionOwner=`legacy-support-${require("crypto").randomBytes(16).toString("hex")}`;
           try {
-            const promoted = await markPdfFailureSupportRequired_({
-              ticketId,
-              jobId: supportJobId,
-              rendererId: existingPdfState.rendererId || "gasA",
-              technicalError:
-                existingPdfState.lastError ||
-                "Existing PDF job was found in a terminal error state.",
-              ticket: tVal,
-              jobStatus: existingJobStatus || "error",
-            });
-
-            supportCode = promoted.supportCode;
-            publicError = promoted.publicError;
+            // Legacy support promotion is allowed only for a current,
+            // unlocked, genuinely terminal failed job. A terminal-looking
+            // ticket can instead be an interrupted repair publication.
+            if (await acquirePdfSchedulingJobLock_(promotionRef,ticketId,promotionOwner,true)) {
+              const freshTicket=(await startLeaseRef.get()).val();
+              const freshJob=(await promotionRef.get()).val();
+              if (freshTicket?.ownerUid===authUid && pdfWorkerOwnsLock_(freshTicket.pdfStartLease,startLeaseOwner) &&
+                  String(freshTicket.pdf?.latestJobId||"")===supportJobId && freshTicket.pdf?.status==="error" &&
+                  ["error","incomplete"].includes(freshTicket.pdf?.jobStatus) && freshTicket.pdf.artifactsConfirmed!==true &&
+                  freshTicket.pdf.publicStatus!=="ready" && Date.now()+2000<startDeadlineMs &&
+                  freshJob?.ticketId===ticketId && ["error","incomplete","failed"].includes(freshJob.status) &&
+                  pdfWorkerOwnsLock_(freshJob.lock,promotionOwner)) {
+                const promoted=await markPdfFailureSupportRequired_({ticketId,jobId:supportJobId,
+                  rendererId:freshJob.rendererId||existingPdfState.rendererId||"gasA",
+                  technicalError:existingPdfState.lastError||"Existing PDF job was found in a terminal error state.",
+                  ticket:freshTicket,job:freshJob,jobStatus:existingJobStatus||"error"});
+                supportCode=promoted.supportCode;
+                publicError=promoted.publicError;
+              }
+            }
           } catch (promotionError) {
-            console.error(
-              "[startPdfJobV2] legacy failure promotion failed:",
-              promotionError?.stack || String(promotionError)
-            );
-
-            await admin.database().ref(`tickets/${ticketId}/pdf`).update({
-              publicStatus: "support_required",
-              canRetry: false,
-              publicError,
-              supportCode,
-              supportContact: getPdfSupportEmail_(),
-              supportRequestedAt: Date.now(),
-              updatedAt: Date.now(),
-            });
+            console.error("[startPdfJobV2] guarded legacy failure promotion requires review",{ticketId,jobId:supportJobId,code:promotionError?.code||null});
+          } finally {
+            try { await releasePdfWorkerLock_(promotionRef,promotionOwner); } catch(e) { console.warn("[PDF scheduling B.2] legacy promotion lock cleanup not confirmed"); }
           }
         }
 
@@ -34347,7 +32543,11 @@ exports.startPdfJobV2 = onRequestV2(
           supportCode,
         });
       }
-
+      
+      /*
+      This prevents the restart option from being used on a normal 
+      ticket that has not experienced a terminal PDF failure.
+      */
       if (
         repairMissingRequested &&
         !canonicalSupportRequired &&
@@ -34362,7 +32562,23 @@ exports.startPdfJobV2 = onRequestV2(
       }
 
       // ✅ PDF/QR purchase gate after owner is verified
-      const purchasedPdfQrQuantity =
+     
+          if (
+        restartZeroArtifactsRequested &&
+        !canonicalSupportRequired &&
+        !legacyTerminalPdfError
+      ) {
+        return res.status(409).json({
+          ok: false,
+          code: "pdf_zero_restart_not_required",
+          error: "Zero-artifact restart requires an existing terminal failed PDF job.",
+        });
+      }
+
+        // ✅ PDF/QR purchase gate after owner is verified
+        const purchasedPdfQrQuantity =
+  //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
         Number(tVal?.commercial?.pdfQrQuantity || 0) ||
         Number(tVal?.pdfQrQuantity || 0) ||
         Number(tVal?.billableTicketQuantity || 0) ||
@@ -34422,16 +32638,53 @@ exports.startPdfJobV2 = onRequestV2(
       }
 
       const guestsClean = guestsResolved.slice();
+      const assertStartCurrent = async expectedJobId => {
+        const t=await assertPdfStartLease_(startLeaseRef,authUid,startLeaseOwner,startDeadlineMs,expectedJobId,purchasedPdfQrQuantity);
+        if (expectedPdfJobId!==undefined && t.access?.expiresAt!=null && (!Number.isFinite(t.access.expiresAt)||t.access.expiresAt<=Date.now()))
+          throw pdfStartConflict_("pdf_host_state_changed","Ticket expired.");
+        return t;
+      };
+      const continueScheduling = async (jobRef,jobId) => {
+        if (resumeExpectedOperationId !== undefined)
+          return continueManagedPdfStart_({jobRef,ticketPdfRef,ticketId,jobId,expectedGuests:guestsClean,assertStartCurrent,
+            deadlineMs:startDeadlineMs,expectedOperationId:resumeExpectedOperationId});
+        // B.4: lock edits on the server before dispatch, never from a delayed browser response.
+        const locked = await guardedPdfWorkerTransaction_(startLeaseRef,"host_pdf_edit_lock",cur=>{
+          if (!cur || cur.ownerUid!==authUid || !pdfWorkerOwnsLock_(cur.pdfStartLease,startLeaseOwner) ||
+              cur.pdf?.latestJobId!==jobId || cur.access?.isDeleted===true || !isPaidStatus_(cur.access?.paymentStatus) ||
+              !PDF_RECOVERY_ACTIVE_STATES_.includes(cur.pdf?.jobStatus) || cur.pdf?.artifactsConfirmed===true) return;
+          if (cur.access?.editLocked===true) return cur;
+          return {...cur,access:{...(cur.access||{}),editLocked:true,editLockedAt:Date.now(),editLockedBy:authUid}};
+        });
+        if (!locked.accepted) return pdfScheduleOutcome_("review_required","ticket_not_active");
+        return continueManagedPdfStart_({jobRef,ticketPdfRef,ticketId,jobId,expectedGuests:guestsClean,assertStartCurrent,
+          deadlineMs:startDeadlineMs,expectedOperationId:resumeExpectedOperationId});
+      };
 
       // ==================== POLICY: resume/repair existing job ====================
       const ticketPdfRef = admin.database().ref(`tickets/${ticketId}/pdf`);
       const pdfSnap = await ticketPdfRef.get();
       const pdf = pdfSnap.val() || {};
 
+      // This ensures that a restart cannot silently create a new job when the original job reference is missing.
+
       let exRendererId = String(pdf?.rendererId || "gasA").trim() || "gasA";
       const latestJobId = String(pdf?.latestJobId || "").trim();
+      if (expectedPdfJobId !== undefined && expectedPdfJobId!==latestJobId)
+        throw pdfStartConflict_("pdf_host_state_changed","PDF job changed; refresh its status.");
+
+      if (restartZeroArtifactsRequested && !latestJobId) {
+        return res.status(409).json({
+          ok: false,
+          code: "pdf_zero_restart_job_missing",
+          error: "The original failed PDF job is unavailable.",
+        });
+      }
 
       if (repairMissingRequested && !latestJobId) {
+ //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
+
         return res.status(409).json({
           ok: false,
           error:
@@ -34450,32 +32703,292 @@ exports.startPdfJobV2 = onRequestV2(
 
           const exStatus = String(ex?.status || "").trim();
           const exMode = String(ex?.mode || "").trim();
+          if (resumeExpectedOperationId !== undefined &&
+              (!PDF_RECOVERY_ACTIVE_STATES_.includes(exStatus) || ex.scheduling?.operationId!==resumeExpectedOperationId))
+            throw pdfStartConflict_("pdf_host_state_changed","Scheduling operation changed; refresh its status.");
+          if (ex.ticketId !== ticketId) throw pdfStartConflict_("pdf_job_ticket_mismatch","PDF job does not belong to this ticket.");
 
           const exGuests = normalizeGuestsFromJob_(ex?.guests);
           const requestedCount = Number(ex?.requestedCount ?? exGuests.length ?? 0);
 
-          if (fromReq && exGuests.length > 0 && guestsClean.length > 0 && !arraysEqual_(guestsClean, exGuests)) {
+         /*
+           This is the main correction. It creates a replacement job only after verifying the 
+           failed job and claiming the recovery operation.
+          It preserves the original failed job and uses your existing Cloud Tasks scheduling mechanism.
+
+         */
+
+        if (requestedCount !== purchasedPdfQrQuantity || !arraysEqual_(guestsClean, exGuests)) {
             return res.status(409).json({
               error: "PDF regeneration blocked: request guestNames differs from existing job. Create a new ticket if edits are required.",
               latestJobId,
             });
           }
 
+          // Zero-artifact restart is separate from missing-only repair.
+          // Preserve the original failed job and verify Drive first.
+          if (restartZeroArtifactsRequested) {
+            if (fromReq || !arraysEqual_(guestsClean, exGuests)) {
+              return res.status(409).json({
+                ok: false,
+                code: "pdf_zero_restart_guests_changed",
+                error: "The purchased guest list must match the failed job exactly.",
+              });
+            }
+
+            const mail = tVal?.status || {};
+            const mailState = String(mail?.pdfReadyEmail?.state || "").toLowerCase();
+
+            if (
+              mail.pdfReadyEmailSent === true ||
+              ["sent", "sending", "delivery_uncertain"].includes(mailState)
+            ) {
+              return res.status(409).json({
+                ok: false,
+                code: "pdf_zero_restart_email_review",
+                error: "Existing PDF-ready email state requires administration review.",
+              });
+            }
+
+            const verified = await verifyZeroArtifactRestart_({
+              ticketId,
+              ticket: tVal,
+              job: ex,
+              requestedCount,
+            });
+
+            // Reject a disabled or unconfigured renderer.
+            const pick = await pickRendererForJob_();
+            const restartRendererId = String(pick?.rid || "").trim();
+
+            if (
+              !restartRendererId ||
+              !rendererEnabled_(restartRendererId) ||
+              !gasUrlForRenderer_(restartRendererId)
+            ) {
+              return res.status(409).json({
+                ok: false,
+                code: "pdf_zero_restart_no_renderer",
+                error: "No explicitly enabled renderer is available for recovery.",
+              });
+            }
+
+            const now = Date.now();
+            const newJobId =
+              `J-${now}-${require("crypto").randomBytes(5).toString("hex")}`;
+            const claimId =
+              require("crypto").randomBytes(12).toString("hex");
+
+            const remainingSoft =
+              Math.max(0, Number(pick?.remainingSoft ?? 0));
+
+            const immediateLimit =
+              Math.min(10, exGuests.length, remainingSoft);
+
+            const waiting = immediateLimit <= 0;
+
+            const nextRunAt = waiting
+              ? Math.max(
+                  Number(pick?.nextResetAt || 0),
+                  now + 60 * 60 * 1000
+                )
+              : 0;
+
+            const nextStatus = waiting ? "quota_wait" : "queued";
+
+            const newJobRef =
+              admin.database().ref(`pdfJobs/${newJobId}`);
+
+            const firstIntent = makePdfSchedulingIntent_(newJobId,0,restartRendererId,waiting?Math.max(nextRunAt,Date.now()+5000):Date.now());
+
+            // Transaction on /pdf protects current-job identity.
+            // A failed recovery claim is never automatically retried.
+            await assertStartCurrent(latestJobId);
+            const claimed = await guardedPdfWorkerTransaction_(ticketPdfRef, "zero_restart_claim", (current) => {
+              if (!current) return;
+              if (String(current.latestJobId || "") !== latestJobId) return;
+              if (current.zeroArtifactRestartClaim) return;
+              if (String(current.status || "").toLowerCase() !== "error") return;
+
+              if (
+                !["error", "incomplete"].includes(
+                  String(current.jobStatus || "").toLowerCase()
+                )
+              ) return;
+
+              if (
+                Number(current.doneCount || 0) !== 0 ||
+                Number(current.driveVerifiedCount || 0) !== 0
+              ) return;
+
+              if (
+                current.artifactsConfirmed === true ||
+                current.drive?.ticketFolderId ||
+                current.drive?.ticketFolderLink
+              ) return;
+
+              return {
+                ...current,
+                zeroArtifactRestartClaim: {
+                  claimId,
+                  sourceJobId: latestJobId,
+                  replacementJobId: newJobId,
+                  claimedBy: authUid,
+                  claimedAt: now,
+                  verifiedAt: verified.verifiedAt,
+                  previousSupportCode:
+                    String(current.supportCode || "") || null,
+                },
+              };
+            });
+
+            if (
+              !claimed.accepted ||
+              String(
+                claimed.snapshot?.val()?.zeroArtifactRestartClaim?.claimId || ""
+              ) !== claimId
+            ) {
+              return res.status(409).json({
+                ok: false,
+                code: "pdf_zero_restart_already_claimed",
+                error: "A recovery claim exists or the ticket changed. Administration review is required.",
+              });
+            }
+
+            await newJobRef.set({
+              scheduling:firstIntent,
+              ticketId,
+              rendererId: restartRendererId,
+              status: nextStatus,
+              mode: waiting ? "quota_wait" : "immediate",
+              immediateLimit,
+              deferDelaySeconds: 900,
+              nextRunAt,
+              createdAt: now,
+              requestedCount,
+              doneCount: 0,
+              errorCount: 0,
+              cursor: 0,
+              chunkSize: 4,
+              guests: exGuests,
+              lock: { owner: null, expiresAt: 0 },
+              results: {},
+              recoveryType: "zero_artifacts_verified",
+              recoverySourceJobId: latestJobId,
+              recoveryVerifiedAt: verified.verifiedAt,
+            });
+
+            // Promote only when the current recovery claim still matches.
+            await assertStartCurrent(latestJobId);
+            const promoted = await guardedPdfWorkerTransaction_(ticketPdfRef, "zero_restart_promote", (current) => {
+              if (!current) return;
+              if (String(current.latestJobId || "") !== latestJobId) return;
+
+              if (
+                String(current.zeroArtifactRestartClaim?.claimId || "") !==
+                claimId
+              ) return;
+
+              return {
+                ...current,
+                latestJobId: newJobId,
+                previousFailedJobId: latestJobId,
+                lastClientStartAt: now,
+                lastClientStartBy: authUid,
+                rendererId: restartRendererId,
+                status: nextStatus,
+                jobStatus: nextStatus,
+                requestedCount,
+                doneCount: 0,
+                errorCount: 0,
+                nextRunAt,
+                artifactsConfirmed: false,
+                driveReconciled: false,
+                driveVerifiedCount: 0,
+                driveExpectedCount: requestedCount,
+                missingPdfCount: requestedCount,
+                missingPdfExamples: null,
+                drive: null,
+                folderIdUsed: null,
+                folderLinkUsed: null,
+                candidateFolderIds: null,
+                fileNameSamples: null,
+                latestPdfLink: null,
+                latestWebViewLink: null,
+                readyAt: null,
+                lastError: null,
+                publicStatus: nextStatus,
+                publicError: null,
+                supportCode: null,
+                supportContact: null,
+                supportRequestedAt: null,
+                supportNotification: null,
+                canRetry: false,
+                repairMissingOnly: null,
+                repairMissingIndexes: null,
+                updatedAt: now,
+              };
+            });
+
+            if (
+              !promoted.accepted ||
+              String(promoted.snapshot?.val()?.latestJobId || "") !== newJobId
+            ) {
+              const err = new Error(
+                "PDF recovery state changed after claim; manual review required."
+              );
+              err.statusCode = 409;
+              err.code = "pdf_zero_restart_state_conflict";
+              throw err;
+            }
+
+            // Preserve the PDF-ready email idempotency guard and dispatch the persisted intent.
+            const scheduling = await continueScheduling(newJobRef,newJobId);
+
+            return res.json({
+              ok: true,
+              restarted: true,
+              ...scheduling,
+              recoveryType: "zero_artifacts_verified",
+              sourceJobId: latestJobId,
+              jobId: newJobId,
+              rendererId: restartRendererId,
+              status: nextStatus,
+            });
+          }
+
+          //::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
           // ADD — Reconcile the original job against Drive and reopen only
           // the exact missing indexes. Existing verified PDFs remain done and
           // are skipped by the idempotent worker.
           if (repairMissingRequested) {
-            const repair =
-              await prepareMissingPdfRepair_({
+            await assertStartCurrent(latestJobId);
+            const repairOwner = `repair-${require("crypto").randomBytes(16).toString("hex")}`;
+            let repair;
+            try {
+              if (!await acquirePdfSchedulingJobLock_(exRef,ticketId,repairOwner,true))
+                throw pdfStartConflict_("pdf_repair_busy_or_not_terminal","PDF repair requires a terminal, unlocked job.");
+              const repairTicket = await assertStartCurrent(latestJobId);
+              const repairJob = (await exRef.get()).val();
+              if (!repairJob || !pdfWorkerOwnsLock_(repairJob.lock,repairOwner) || repairJob.ticketId!==ticketId ||
+                  !arraysEqual_(normalizeGuestsFromJob_(repairJob.guests),guestsClean) || repairJob.requestedCount!==requestedCount)
+                throw pdfStartConflict_("pdf_repair_state_changed","PDF repair job changed.");
+              repair = await prepareMissingPdfRepair_({
                 ticketId,
                 jobId: latestJobId,
                 jobRef: exRef,
                 ticketPdfRef,
-                ticket: tVal,
-                job: ex,
+                ticket: repairTicket,
+                job: repairJob,
                 rendererId: exRendererId,
                 requestedCount,
+                workerLockOwner: repairOwner,
+                assertStartCurrent,
               });
+            } finally {
+              try { await releasePdfWorkerLock_(exRef,repairOwner); } catch (e) { console.warn("[PDF scheduling B.2] repair lock release not confirmed",{jobId:latestJobId}); }
+            }
 
             if (repair.alreadyComplete === true) {
               return res.json({
@@ -34489,12 +33002,7 @@ exports.startPdfJobV2 = onRequestV2(
               });
             }
 
-            await enqueueRunPdfChunk(
-              latestJobId,
-              repair.cursor,
-              0,
-              exRendererId
-            );
+            const scheduling = await continueScheduling(exRef,latestJobId);
 
             return res.json({
               ok: true,
@@ -34502,6 +33010,7 @@ exports.startPdfJobV2 = onRequestV2(
               rendererId: exRendererId,
               reused: true,
               repaired: true,
+              ...scheduling,
               repairMissingOnly: true,
               cursor: repair.cursor,
               missingCount: repair.missingCount,
@@ -34510,84 +33019,42 @@ exports.startPdfJobV2 = onRequestV2(
           }
 
           if (["queued", "running", "deferred", "quota_wait"].includes(exStatus)) {
-            const cursorToRun = Number(ex.cursor || 0);
-            const nextRunAt = Number(ex.nextRunAt || 0);
-
-            let delaySec = 0;
-            if ((exMode === "quota_wait" || exMode === "deferred") && nextRunAt && nextRunAt > Date.now()) {
-              delaySec = Math.max(5, Math.ceil((nextRunAt - Date.now()) / 1000));
-            }
-
-            await ticketPdfRef.update({
-              latestJobId,
-              rendererId: exRendererId,
-              status: exStatus === "quota_wait" ? "quota_wait" : (exStatus === "deferred" ? "deferred" : "running"),
-              jobStatus: exStatus,
-              nextRunAt: nextRunAt || 0,
-              requestedCount,
-              doneCount: Number(ex.doneCount || 0),
-              errorCount: Number(ex.errorCount || 0),
-              updatedAt: Date.now(),
-            });
-
-            await enqueueRunPdfChunk(latestJobId, cursorToRun, delaySec, exRendererId);
-
-            return res.json({
-              jobId: latestJobId,
-              rendererId: exRendererId,
-              reused: true,
-              resumed: true,
-              status: exStatus,
-              nextRunAt: nextRunAt || 0,
-              cursor: cursorToRun,
-            });
+            const scheduling = await continueScheduling(exRef,latestJobId);
+            const currentJob = (await exRef.get()).val() || ex;
+            return res.json({ok:true,jobId:latestJobId,rendererId:currentJob.rendererId||exRendererId,
+              reused:true,resumed:scheduling.schedulingConfirmed,...scheduling,status:currentJob.status,
+              cursor:currentJob.cursor,nextRunAt:currentJob.nextRunAt||0});
           }
 
-          if (requestedCount > 0) {
-            const { firstMissing, doneCount } = computeMissingIndex_(ex.results || {}, requestedCount);
-            if (firstMissing === -1 && exStatus === "done") {
-              await ticketPdfRef.update({
-                latestJobId,
-                rendererId: exRendererId,
-                status: "ready",
-                jobStatus: "done",
-                requestedCount,
-                doneCount: requestedCount,
-                errorCount: Number(ex.errorCount || 0),
-                nextRunAt: 0,
-                updatedAt: Date.now(),
-                readyAt: Date.now(),
-              });
-              return res.json({ jobId: latestJobId, rendererId: exRendererId, reused: true, alreadyReady: true });
-            }
-
-            const cursorToRun = firstMissing >= 0 ? firstMissing : Number(ex.cursor || 0);
-            const exImmediateLimit = Number(ex.immediateLimit ?? 10);
-            const repairMode = cursorToRun >= exImmediateLimit ? "deferred" : "immediate";
-
-            await exRef.update({ cursor: cursorToRun, status: "queued", mode: repairMode, nextRunAt: 0 });
-
-            await ticketPdfRef.update({
-              latestJobId,
-              rendererId: exRendererId,
-              status: "running",
-              jobStatus: "queued",
-              nextRunAt: 0,
-              requestedCount,
-              doneCount,
-              errorCount: Number(ex.errorCount || 0),
-              updatedAt: Date.now(),
-            });
-
-            await enqueueRunPdfChunk(latestJobId, cursorToRun, 0, exRendererId);
-
-            return res.json({ jobId: latestJobId, rendererId: exRendererId, reused: true, repaired: true, cursor: cursorToRun });
+          // A historical terminal job is not permission for broad regeneration.
+          // Only positively verified readiness or an explicit protected repair
+          // is allowed. Never rewind a managed operation using result counters.
+          if (exStatus==='done' && pdf.status==='ready' && pdf.artifactsConfirmed===true &&
+              pdf.driveReconciled===true && pdf.driveVerifiedCount===requestedCount &&
+              pdf.missingPdfCount===0 && ex.doneCount===requestedCount && ex.errorCount===0) {
+            return res.json({ok:true,jobId:latestJobId,rendererId:exRendererId,reused:true,alreadyReady:true});
           }
+          throw pdfStartConflict_('pdf_existing_job_review_required','Existing PDF job requires protected reconciliation before continuation.');
+        }
+
+        /*
+        This prevents the existing dangling-job fallback from clearing the original job reference during a zero-artifact restart.
+        */
+
+        if (restartZeroArtifactsRequested) {
+          return res.status(409).json({
+            ok: false,
+            code: "pdf_zero_restart_job_missing",
+            error: "Original PDF job record was not found. No replacement was created.",
+          });
         }
 
         // ADD — A repair request must never replace a missing original job
         // with a broad new job. Stop and retain the support evidence.
         if (repairMissingRequested) {
+
+        //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::  
+          
           return res.status(409).json({
             ok: false,
             error:
@@ -34596,55 +33063,12 @@ exports.startPdfJobV2 = onRequestV2(
           });
         }
 
-        // dangling pointer → clear and create new job
-        await ticketPdfRef.update({ latestJobId: null, updatedAt: Date.now() });
-
-
-        if (exSnap.exists()) {
-          const ex = exSnap.val() || {};
-          exRendererId = String(ex?.rendererId || exRendererId || "gasA").trim() || "gasA";
-        }
-
-        // ✅ OPTIONAL: force reseed Section1 for an existing job (HostAdmin only)
-        const forceReseed = !!req.body?.forceReseedSection1;
-
-
-
-        if (forceReseed) {
-          // Build section1SourceUrl earlier in startPdfJobV2 (from assets.invitationUrl/path)
-          const seed = normalizeB64_(await renderSection1PngBase64FromInvite_(section1SourceUrl));
-
-          if (!seed) {
-            return res.status(502).json({
-              error: "SECTION1 render returned empty (check HTML2PNG_URL + selector + public access).",
-              section1SourceUrl,
-            });
-          }
-
-          // Reset seed state on BOTH job and ticket so next chunk sends section1PngBase64 once
-          await exRef.update({
-            updatedAt: Date.now(),
-          });
-
-          await ticketPdfRef.update({
-            updatedAt: Date.now(),
-          });
-
-        }
-
+        throw pdfStartConflict_('pdf_current_job_missing','Current PDF job is missing; administration review is required.');
       }
 
-
       // ---------------- Create new job ----------------
-      const jobId = `J-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const jobId = `J-${Date.now()}-${require("crypto").randomBytes(8).toString("hex")}`;
       const jobRef = admin.database().ref(`pdfJobs/${jobId}`);
-
-      // ✅ reset “PDF ready email sent” for this new job run
-      await admin.database().ref(`tickets/${ticketId}/status`).update({
-        pdfReadyEmailSent: false,
-        pdfReadyEmailSentAt: 0,
-        pdfReadyEmailResetAt: admin.database.ServerValue.TIMESTAMP,
-      });
 
       const deferDelaySeconds = 15 * 60;
 
@@ -34666,7 +33090,9 @@ exports.startPdfJobV2 = onRequestV2(
       }
 
 
+      const firstIntent=makePdfSchedulingIntent_(jobId,0,rendererId,status==="quota_wait"?Math.max(nextRunAt,Date.now()+5000):Date.now());
       const payload = {
+        scheduling:firstIntent,
         rendererId,
         ticketId,
         status,
@@ -34685,27 +33111,41 @@ exports.startPdfJobV2 = onRequestV2(
         results: {},
       };
 
-      await jobRef.set(payload);
-
-      await ticketPdfRef.update({
-        latestJobId: jobId,
-        rendererId,
-        status: status === "quota_wait" ? "quota_wait" : "queued",
-        jobStatus: status,
-        requestedCount: payload.requestedCount,
-        doneCount: 0,
-        errorCount: 0,
-        nextRunAt: payload.nextRunAt || 0,
-        updatedAt: Date.now(),
-
-      });
-
-      const delaySec = status === "quota_wait" ? Math.max(5, Math.ceil((nextRunAt - Date.now()) / 1000)) : 0;
-      await enqueueRunPdfChunk(jobId, 0, delaySec, rendererId);
+      // All cooperating start requests hold the per-ticket lease. With no
+      // current pointer there cannot be a legitimate current PDF worker.
+      // Publish the job + pointer + initial email reset atomically; an ACK
+      // lost after commit cannot produce a second initial job on the next start.
+      const fresh = await assertStartCurrent('');
+      if (fresh.pdf?.zeroArtifactRestartClaim || fresh.pdf?.adminRecoveryClaim || fresh.pdf?.artifactsConfirmed===true ||
+          Number(fresh.pdf?.doneCount||0)>0 || fresh.pdf?.drive?.ticketFolderId || fresh.pdf?.drive?.ticketFolderLink ||
+          fresh.pdf?.latestPdfLink || fresh.pdf?.latestWebViewLink ||
+          ['ready','error','running','queued','deferred','quota_wait'].includes(String(fresh.pdf?.status||'')) ||
+          ['ready','support_required'].includes(String(fresh.pdf?.publicStatus||'')))
+        throw pdfStartConflict_('pdf_initial_state_review','Existing PDF evidence prevents a new initial job.');
+      const base = `tickets/${ticketId}`;
+      const ticketPatch={latestJobId:jobId,rendererId,status:status==='quota_wait'?'quota_wait':'queued',
+        jobStatus:status,requestedCount:payload.requestedCount,doneCount:0,errorCount:0,
+        nextRunAt:payload.nextRunAt||0,updatedAt:Date.now()};
+      const initialUpdates={
+        [`pdfJobs/${jobId}`]:payload,
+        [`${base}/access/editLocked`]:true,
+        [`${base}/access/editLockedAt`]:payload.createdAt,
+        [`${base}/access/editLockedBy`]:authUid,
+        [`${base}/pdf/lastClientStartAt`]:payload.createdAt,
+        [`${base}/pdf/lastClientStartBy`]:authUid,
+        [`${base}/status/pdfReadyEmailSent`]:false,
+        [`${base}/status/pdfReadyEmailSentAt`]:0,
+        [`${base}/status/pdfReadyEmailResetAt`]:admin.database.ServerValue.TIMESTAMP,
+      };
+      for (const [k,v] of Object.entries(ticketPatch)) initialUpdates[`${base}/pdf/${k}`]=v;
+      await admin.database().ref().update(initialUpdates);
+      const scheduling=await continueScheduling(jobRef,jobId);
 
       return res.json({
+        ok:true,
         jobId,
         rendererId,
+        ...scheduling,
         plan: {
           immediateCount: immediateLimit,
           deferredCount: Math.max(0, guestsClean.length - immediateLimit),
@@ -34755,6 +33195,10 @@ exports.startPdfJobV2 = onRequestV2(
       });
 
     } finally {
+      if (startLeaseRef && startLeaseOwner) {
+        try { await releasePdfStartLease_(startLeaseRef,startLeaseOwner); }
+        catch(e) { console.warn("[PDF scheduling B.2] start lease release not confirmed",{code:e?.code||null}); }
+      }
       if (authUid && writeLease?.leaseId) {
         try {
           await endAccountWriteLease_(
@@ -34807,12 +33251,15 @@ exports.reconcilePdfJobV2 = onRequestV2(
   { region: "europe-west1", timeoutSeconds: 300 },
   async (req, res) => {
     if (applyCors_(req, res)) return;
+    let authUid=null, writeLease=null, startLeaseRef=null, startLeaseOwner=null,
+      reconcileJobRef=null, reconcileOwner=null;
+    const reconcileDeadlineMs=Date.now()+270_000;
 
     try {
       // ADD — This support/reconciliation endpoint can update ticket and PDF
       // job state. Require the same browser security used by startPdfJobV2.
       await requireValidAppCheck_(req);
-      const authUid = await requireAuthUid(req);
+      authUid = await requireAuthUid(req);
 
       const body =
         typeof req.body === "string"
@@ -34822,7 +33269,7 @@ exports.reconcilePdfJobV2 = onRequestV2(
       const ticketId = String(body.ticketId || "").trim();
       const jobId = String(body.jobId || "").trim();
 
-      if (!ticketId || !jobId) {
+      if (!ticketId || !jobId || /[.#$\[\]\/\x00-\x1f\x7f]/.test(ticketId) || /[.#$\[\]\/\x00-\x1f\x7f]/.test(jobId)) {
         return res.status(400).json({
           ok: false,
           error: "ticketId and jobId are required",
@@ -34840,7 +33287,7 @@ exports.reconcilePdfJobV2 = onRequestV2(
         });
       }
 
-      const ticket = ticketSnap.val() || {};
+      let ticket = ticketSnap.val() || {};
 
       if (
         !ticket.ownerUid ||
@@ -34852,6 +33299,16 @@ exports.reconcilePdfJobV2 = onRequestV2(
         });
       }
 
+      // B.2: reconciliation is a state-changing operation. It must not
+      // bypass the owner, lifecycle, current-job and execution fences.
+      writeLease=await beginAccountWriteLease_(authUid,"msi_pdf_reconcile",360_000);
+      startLeaseRef=ticketRef;
+      startLeaseOwner=`reconcile-start-${require("crypto").randomBytes(16).toString("hex")}`;
+      ticket=await acquirePdfStartLease_(ticketRef,authUid,startLeaseOwner,360_000);
+      if (String(ticket.pdf?.latestJobId||"")!==jobId)
+        throw pdfStartConflict_("pdf_reconcile_not_current","Only the current PDF job may be reconciled.");
+      if (ticket.pdf?.adminRecoveryClaim && ticket.pdf.adminRecoveryClaim.state!=="published")
+        throw pdfStartConflict_("pdf_admin_recovery_review_required","An administrator recovery requires review.");
       const ticketPdfRef = admin.database().ref(`tickets/${ticketId}/pdf`);
       const jobRef = admin.database().ref(`pdfJobs/${jobId}`);
 
@@ -34863,7 +33320,7 @@ exports.reconcilePdfJobV2 = onRequestV2(
         });
       }
 
-      const job = jobSnap.val() || {};
+      let job = jobSnap.val() || {};
 
       // ADD — Prevent a valid job belonging to another ticket from being
       // supplied together with this owner-authorized ticket.
@@ -34884,16 +33341,31 @@ exports.reconcilePdfJobV2 = onRequestV2(
         (Array.isArray(job.guests) ? job.guests.length : 0)
       );
 
+      if (!Number.isSafeInteger(requestedCount)||requestedCount<=0)
+        throw pdfStartConflict_("pdf_reconcile_manifest_invalid","PDF reconciliation requires an original manifest.");
+      const assertStartCurrent = expectedJobId=>assertPdfStartLease_(ticketRef,authUid,startLeaseOwner,reconcileDeadlineMs,expectedJobId,requestedCount);
+      await assertStartCurrent(jobId);
+      reconcileJobRef=jobRef;
+      reconcileOwner=`reconcile-${require("crypto").randomBytes(16).toString("hex")}`;
+      if (!await acquirePdfSchedulingJobLock_(jobRef,ticketId,reconcileOwner,true))
+        throw pdfStartConflict_("pdf_reconcile_busy_or_active","An active or locked PDF job must not be terminalized by reconciliation.");
+      job=(await jobRef.get()).val();
+      if (!job || job.ticketId!==ticketId || !pdfWorkerOwnsLock_(job.lock,reconcileOwner) ||
+          job.rendererId!==rendererId || job.requestedCount!==requestedCount || normalizeGuestsFromJob_(job.guests).length!==requestedCount)
+        throw pdfStartConflict_("pdf_reconcile_state_changed","PDF reconciliation manifest or ownership changed.");
       const readyOk = await finalizeTicketPdfState_(
         ticketPdfRef,
         jobRef,
         ticketId,
         jobId,
         rendererId,
-        requestedCount
+        requestedCount,
+        {workerLockOwner:reconcileOwner,assertStartCurrent,preserveVerifiedReady:true}
       );
 
       if (readyOk) {
+        await assertStartCurrent(jobId);
+        await renewPdfWorkerLock_(jobRef,reconcileOwner,600_000);
         await admin.database().ref(`tickets/${ticketId}/access`).transaction((cur) => {
           cur = cur || {};
 
@@ -35001,7 +33473,18 @@ exports.reconcilePdfJobV2 = onRequestV2(
       return res.status(statusCode).json({
         ok: false,
         error: errorMessage,
+        code:e?.code||null,
       });
+    } finally {
+      if (reconcileJobRef && reconcileOwner) {
+        try { await releasePdfWorkerLock_(reconcileJobRef,reconcileOwner); } catch(e) { console.warn("[PDF scheduling B.2] reconcile job lock cleanup not confirmed"); }
+      }
+      if (startLeaseRef && startLeaseOwner) {
+        try { await releasePdfStartLease_(startLeaseRef,startLeaseOwner); } catch(e) { console.warn("[PDF scheduling B.2] reconcile start lease cleanup not confirmed"); }
+      }
+      if (authUid && writeLease?.leaseId) {
+        try { await endAccountWriteLease_(authUid,writeLease.leaseId); } catch(e) { console.warn("[PDF scheduling B.2] reconcile account lease cleanup not confirmed"); }
+      }
     }
   }
 );
@@ -35040,6 +33523,8 @@ async function renderInvitationPdfBuffer_SLIDES({
   tVal,
   jobId,
   index,
+  expectedEndpointFingerprint,
+  expectedRootFingerprint,
 
   // passed from runPdfJobChunkV2
   outputFolderId,
@@ -35060,15 +33545,17 @@ async function renderInvitationPdfBuffer_SLIDES({
   hero,
 }) {
   // ---------- Config ----------
-  const GAS_URL = await getRendererEndpointUrl_(rendererId);
-  if (!GAS_URL) throw new Error(`Missing endpointUrl for renderer: ${rendererId}`);
+  let GAS_URL;
+  try { GAS_URL = await getRendererEndpointUrl_(rendererId); }
+  catch (_) { throw new Error("GAS error: server_misconfig"); }
+  if (!GAS_URL || (expectedEndpointFingerprint && pdfAdminHash_(GAS_URL) !== expectedEndpointFingerprint))
+    throw new Error("GAS error: server_misconfig");
 
   const msiSecret =
     typeof MSI_PDF_SECRET?.value === "function" ? MSI_PDF_SECRET.value() : "";
 
   console.log("[PDF] rendererId:", rendererId);
-  console.log("[PDF] MSI_PDF_SECRET len:", msiSecret ? msiSecret.length : 0);
-  console.log("[PDF] GAS_URL:", GAS_URL);
+  if (!msiSecret) throw new Error("GAS error: server_misconfig");
 
   // ---------- Ticket data ----------
   const form = tVal?.form || {};
@@ -35129,7 +33616,7 @@ async function renderInvitationPdfBuffer_SLIDES({
   inviteUrlObj.searchParams.set("token", ticketToken);
 
   const inviteUrl = inviteUrlObj.toString();
-  console.log("[PDF] QR url:", inviteUrl);
+  // Never log invitation access tokens or guest-bearing QR URLs.
 
   // ---------- QR (base64 only; strip prefix if present) ----------
   const stripPngPrefix = (s) => String(s || "").replace(/^data:image\/png;base64,/, "").trim();
@@ -35143,7 +33630,7 @@ async function renderInvitationPdfBuffer_SLIDES({
 
   // ---------- Folder + file naming ----------
   const outFolder = String(outputFolderId || process.env.PDF_OUTPUT_FOLDER_ID || "").trim();
-  if (!outFolder) throw new Error("Missing PDF_OUTPUT_FOLDER_ID (or outputFolderId param)");
+  if (!outFolder || (expectedRootFingerprint && pdfAdminHash_(outFolder)!==expectedRootFingerprint)) throw new Error("GAS error: server_misconfig");
 
   const subFolder = String(subFolderName || ticketId).trim();
   if (!subFolder) throw new Error("Missing subFolderName (or ticketId)");
@@ -35170,10 +33657,21 @@ async function renderInvitationPdfBuffer_SLIDES({
   const hostEmailResolved = String(tVal?.ownerEmail || tVal?.access?.ownerEmail || "").trim();
   const shareRoleResolved = "reader"; // or "writer" if you really want edit rights
 
+  const pdfCategory = String(
+    tVal?.category || tVal?.form?.category || ""
+  ).trim().toLowerCase();
+
+  if (pdfCategory !== "private" && pdfCategory !== "corporate") {
+    throw new Error(
+      `Unsupported PDF category for ticket ${ticketId}: ${pdfCategory || "missing"}`
+    );
+  }
+
+
   const payload = {
     ticketId,
     guestName,
-
+    category: pdfCategory,
     hostName,
     eventType,
     eventDateTime,
@@ -35193,6 +33691,7 @@ async function renderInvitationPdfBuffer_SLIDES({
 
     hostEmail: hostEmailResolved,
     shareRole: shareRoleResolved,
+    sharingMessage: pdfSharingNotificationMessage_(ticketId, tVal),
 
     jobId,
     index,
@@ -35206,32 +33705,38 @@ async function renderInvitationPdfBuffer_SLIDES({
     secret: msiSecret,
   };
 
+  // Last fresh authorization immediately before dispatch (outside transport catch).
+  const rendererGate = await pdfWorkerRendererGate_(rendererId);
+  if (!rendererGate.allowed) {
+    const error = new Error('Assigned PDF renderer is not enabled.');
+    error.code = 'pdf_renderer_gate_defer';
+    error.rendererGateReason = rendererGate.reason;
+    throw error;
+  }
   // ---------- Call GAS ----------
-  const resp = await fetch(GAS_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(msiSecret ? { "X-MSI-SECRET": msiSecret } : {}),
-    },
-    body: JSON.stringify(payload),
-  });
-
-  const text = await resp.text();
-  console.log("[GAS status]", resp.status);
-
-
   let data;
   try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(`GAS returned non-JSON: ${String(text).slice(0, 200)}`);
+    const resp = await fetch(GAS_URL, {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(120_000)
+    });
+    if (!resp.ok) throw new Error("renderer_http_failure");
+    data = await resp.json();
+  } catch (_) { throw new Error("GAS error: renderer_outcome_uncertain"); }
+  if (data?.ok !== true) {
+    const known = ["server_misconfig","existing_artifact_review","renderer_busy_review","output_folder_mismatch","unauthorized"];
+    throw new Error("GAS error: " + (known.includes(data?.error) ? data.error : "renderer_outcome_uncertain"));
   }
-
-  console.log("[GAS gasVersion]", data?.gasVersion);
-  console.log("[GAS debug]", data?.debug);
-
-  if (!data?.ok) throw new Error(`GAS error: ${data?.error || "unknown"}`);
-  if (!data?.pdfFileId) throw new Error(`GAS missing pdfFileId: ${String(text).slice(0, 300)}`);
+  if (data.gasVersion !== "v2-2026-12-04-c2-offline-v1" || data.debug?.instance !== rendererId ||
+      data.debug?.jobId !== jobId || data.debug?.ticketId !== ticketId || String(data.debug?.index) !== String(index) ||
+      !data.pdfFileId || !data.ticketFolderId || data.debug?.createdPdfFileId !== data.pdfFileId ||
+      data.debug?.verifiedPdfFileId !== data.pdfFileId || data.debug?.ticketFolderId !== data.ticketFolderId)
+    throw new Error("GAS error: renderer_outcome_uncertain");
+  console.log("[PDF renderer C.2] response verified", {ticketId,jobId,rendererId,index,shareVerified:data.debug.shareVerified===true,
+    shareAlready:typeof data.debug.shareAlready==="boolean"?data.debug.shareAlready:null,
+    sharingNotificationRequested:typeof data.debug.sharingNotificationRequested==="boolean"?data.debug.sharingNotificationRequested:null,
+    sharingNotificationRequestAcknowledged:typeof data.debug.sharingNotificationRequestAcknowledged==="boolean"?data.debug.sharingNotificationRequestAcknowledged:null,
+    sharingNotificationRequestCount:Number.isSafeInteger(data.debug.sharingNotificationRequestCount)?data.debug.sharingNotificationRequestCount:null});
 
   return {
     pdfFileId: data.pdfFileId,
@@ -35239,6 +33744,11 @@ async function renderInvitationPdfBuffer_SLIDES({
     downloadLink: data.downloadLink,
     ticketFolderId: data.ticketFolderId || null,
     ticketFolderLink: data.ticketFolderLink || null,
+    // GAS supplies these in its debug payload. Do not discard them here.
+    debug: {
+      shareVerified: data?.debug?.shareVerified === true,
+      shareError: String(data?.debug?.shareError || "").slice(0, 500) || null,
+    },
   };
 }
 
@@ -35436,7 +33946,199 @@ async function reconcilePdfJobAgainstDrive_({ ticketId, jobRef, tVal, requestedC
 }
 //::::::::::::::::::::End:::::::::::::::::::::::::::::::
 
+// Verify that a terminal PDF job produced absolutely no artifacts.
+// A failed Drive query must NEVER be interpreted as an empty folder.
+async function verifyZeroArtifactRestart_({
+  ticketId,
+  ticket,
+  job,
+  requestedCount,
+}) {
+  const refuse = (
+    message,
+    code = "pdf_zero_restart_unsafe"
+  ) => {
+    const err = new Error(message);
+    err.statusCode = 409;
+    err.code = code;
+    throw err;
+  };
+
+  const pdf = ticket?.pdf || {};
+  const guests = normalizeGuestsFromJob_(job?.guests);
+  const rows = Object.values(job?.results || {}).filter(Boolean);
+
+  if (
+    !["error", "failed"].includes(
+      String(job?.status || "").toLowerCase()
+    ) ||
+    String(job?.mode || "").toLowerCase() !== "failed" ||
+    !Number.isInteger(requestedCount) ||
+    requestedCount < 1 ||
+    guests.length !== requestedCount ||
+    Number(job?.requestedCount || 0) !== requestedCount ||
+    Number(job?.lock?.expiresAt || 0) > Date.now() ||
+    Number(job?.doneCount || 0) !== 0 ||
+    Number(job?.errorCount || 0) !== requestedCount ||
+    rows.length !== requestedCount ||
+    rows.some((row) =>
+      String(row?.status || "").toLowerCase() !== "error" ||
+      Boolean(
+        row?.pdfFileId ||
+        row?.ticketFolderId ||
+        row?.ticketFolderLink ||
+        row?.webViewLink ||
+        row?.downloadLink
+      )
+    )
+  ) {
+    refuse(
+      "Original job must be completely failed with zero PDF artifacts."
+    );
+  }
+
+  if (
+    String(pdf?.status || "").toLowerCase() !== "error" ||
+    !["error", "incomplete"].includes(
+      String(pdf?.jobStatus || "").toLowerCase()
+    ) ||
+    String(pdf?.latestJobId || "") === "" ||
+    pdf?.zeroArtifactRestartClaim ||
+    Number(pdf?.doneCount || 0) !== 0 ||
+    Number(pdf?.driveVerifiedCount || 0) !== 0 ||
+    pdf?.artifactsConfirmed === true ||
+    (Array.isArray(pdf?.items) && pdf.items.length > 0) ||
+    Boolean(
+      pdf?.preview?.driveWebViewLink ||
+      pdf?.latestPdfLink ||
+      pdf?.latestWebViewLink
+    )
+  ) {
+    refuse(
+      "Ticket PDF state does not establish a zero-artifact terminal failure."
+    );
+  }
+
+  const candidates = await collectCandidatePdfFolderIds_({
+    tVal: ticket,
+    job,
+  });
+
+  const stored = Array.isArray(pdf.candidateFolderIds)
+    ? pdf.candidateFolderIds
+    : [];
+
+  if (uniqNonEmpty_([...candidates, ...stored]).length > 0) {
+    refuse(
+      "A prior Drive folder reference exists; manual review required.",
+      "pdf_zero_restart_folder_reference"
+    );
+  }
+
+  if (
+    job?.ticketFolderId ||
+    job?.ticketFolderLink ||
+    pdf?.drive?.ticketFolderId ||
+    pdf?.drive?.ticketFolderLink ||
+    pdf?.folderIdUsed ||
+    pdf?.folderLinkUsed
+  ) {
+    refuse(
+      "A previous folder reference exists; manual review required.",
+      "pdf_zero_restart_folder_reference"
+    );
+  }
+
+  const rootId =
+    String(process.env.PDF_OUTPUT_FOLDER_ID || "").trim();
+
+  if (!rootId) {
+    refuse(
+      "PDF output root is not configured.",
+      "pdf_zero_restart_root_missing"
+    );
+  }
+
+  const drive = await getDriveClientForPdf_();
+
+  const root = await drive.files.get({
+    fileId: rootId,
+    fields: "id,mimeType,trashed",
+    supportsAllDrives: true,
+  });
+
+  if (
+    root?.data?.id !== rootId ||
+    root?.data?.mimeType !==
+      "application/vnd.google-apps.folder" ||
+    root?.data?.trashed === true
+  ) {
+    refuse(
+      "Configured PDF root could not be verified as a live Drive folder."
+    );
+  }
+
+  const quote = (value) =>
+    String(value)
+      .replaceAll(
+        String.fromCharCode(92),
+        String.fromCharCode(92, 92)
+      )
+      .replaceAll(
+        "'",
+        String.fromCharCode(92) + "'"
+      );
+
+  let token;
+
+  do {
+    const listed = await drive.files.list({
+      q:
+        `'${quote(rootId)}' in parents ` +
+        `and name = '${quote(ticketId)}' ` +
+        "and mimeType = 'application/vnd.google-apps.folder' " +
+        "and trashed = false",
+      fields: "nextPageToken,files(id,name)",
+      pageSize: 1000,
+      pageToken: token,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
+
+    if (!Array.isArray(listed?.data?.files)) {
+      refuse(
+
+    /* This helper validates the failed job's records and then checks Google Drive.
+       Crucially, it does not create a folder or generate any PDFs. 
+       If it cannot establish that the configured Drive root is accessible 
+       and that the expected ticket folder does not exist, it refuses the restart.
+    */
+
+        "Drive inventory response could not be verified."
+      );
+    }
+
+    if (listed.data.files.length > 0) {
+      refuse(
+        "A ticket folder already exists under the configured Drive root.",
+        "pdf_zero_restart_folder_exists"
+      );
+    }
+
+    token = listed?.data?.nextPageToken || undefined;
+  } while (token);
+
+  return {
+    verifiedAt: Date.now(),
+    rootId,
+  };
+}
+
+//:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
+
 // ADD — Prepare one terminal PDF job for missing-only regeneration.
+
+
 // Drive reconciliation determines the missing indexes. The original job and
 // guest order are reused, and verified PDFs remain untouched.
 async function prepareMissingPdfRepair_({
@@ -35448,7 +34150,12 @@ async function prepareMissingPdfRepair_({
   job,
   rendererId,
   requestedCount,
+  workerLockOwner,
+  assertStartCurrent,
 }) {
+  if (!workerLockOwner || typeof assertStartCurrent!=="function") throw pdfStartConflict_("pdf_repair_lock_required","PDF repair requires a protected start and job lock.");
+  await assertStartCurrent(jobId);
+  await renewPdfWorkerLock_(jobRef,workerLockOwner,600_000);
   const safeRequestedCount = Math.max(
     0,
     Math.floor(Number(requestedCount || 0))
@@ -35469,6 +34176,9 @@ async function prepareMissingPdfRepair_({
     requestedCount: safeRequestedCount,
   });
 
+  await assertStartCurrent(jobId);
+  await renewPdfWorkerLock_(jobRef,workerLockOwner,600_000);
+
   // A stale support state can remain even though every expected file is now
   // visible in Drive. Reuse the normal finalizer to align RTDB safely.
   if (reconciliation.ok === true) {
@@ -35478,7 +34188,8 @@ async function prepareMissingPdfRepair_({
       ticketId,
       jobId,
       rendererId,
-      safeRequestedCount
+      safeRequestedCount,
+      {workerLockOwner,assertStartCurrent,preserveVerifiedReady:true}
     );
 
     if (ready !== true) {
@@ -35508,10 +34219,10 @@ async function prepareMissingPdfRepair_({
   if (
     !String(reconciliation.folderId || "").trim() ||
     Number(reconciliation.expectedCount || 0) !==
-      safeRequestedCount ||
+    safeRequestedCount ||
     Number(reconciliation.actualCount || 0) +
-      missingRows.length !==
-      safeRequestedCount
+    missingRows.length !==
+    safeRequestedCount
   ) {
     const err = new Error(
       "Missing-PDF repair stopped because Drive could not verify a complete ticket-folder inventory."
@@ -35549,6 +34260,7 @@ async function prepareMissingPdfRepair_({
   const mode = cursor >= immediateLimit ? "deferred" : "immediate";
 
   const jobUpdates = {
+    scheduling:makePdfSchedulingIntent_(jobId,cursor,rendererId,now),
     cursor,
     status: "queued",
     mode,
@@ -35594,9 +34306,24 @@ async function prepareMissingPdfRepair_({
     };
   }
 
-  await jobRef.update(jobUpdates);
-
-  await ticketPdfRef.update({
+  // Persist the new repair scope and new scheduling identity together.
+  const reopened = await guardedPdfWorkerTransaction_(jobRef,"repair_checkpoint",cur=>{
+    if (!cur || cur.ticketId!==ticketId || cur.rendererId!==rendererId || !pdfWorkerOwnsLock_(cur.lock,workerLockOwner) ||
+        !["error","incomplete","failed","done"].includes(cur.status)) return;
+    const next={...cur,results:{...(cur.results||{})}};
+    for (const [key,value] of Object.entries(jobUpdates)) {
+      if (key.startsWith("results/")) next.results[key.slice(8)]=value;
+      else next[key]=value;
+    }
+    return next;
+  });
+  if (!reopened.accepted) throw pdfStartConflict_("pdf_repair_state_changed","PDF repair checkpoint was not accepted.");
+  await assertStartCurrent(jobId);
+  const repairMirror = await guardedPdfWorkerTransaction_(ticketPdfRef,"repair_ticket_mirror",cur=>{
+    if (!cur || String(cur.latestJobId||"")!==String(jobId) ||
+        (cur.publicStatus!=="support_required" && !(cur.status==="error" && ["error","incomplete"].includes(cur.jobStatus))) ||
+        cur.artifactsConfirmed===true) return;
+    return {...cur,
     status: "queued",
     jobStatus: "queued",
     latestJobId: jobId,
@@ -35617,9 +34344,13 @@ async function prepareMissingPdfRepair_({
     repairMissingOnly: true,
     repairMissingIndexes: missingIndexes,
     repairRequestedAt: now,
+    lastClientStartAt: now,
+    lastClientStartBy: ticket.ownerUid,
     lastError: null,
     updatedAt: now,
+    };
   });
+  if (!repairMirror.accepted) throw pdfStartConflict_("pdf_repair_ticket_review_required","Repair checkpoint saved, but ticket publication requires administration review.");
 
   console.log("[PDF repair] missing-only job reopened", {
     ticketId,
@@ -35784,7 +34515,21 @@ Drive reconciliation finds 100/100 expected files
 That is deterministic.
 */
 
-async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, rendererId, requestedCount) {
+async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, rendererId, requestedCount, workerContext = null) {
+  // Existing reconciliation callers keep their original behavior. A worker
+  // must still own its execution and the current ticket pointer after Drive I/O.
+  const workerOwner = workerContext?.workerLockOwner || null;
+  const verifyWorker = async () => {
+    if (typeof workerContext?.assertStartCurrent==="function") await workerContext.assertStartCurrent(jobId);
+    if (!workerOwner) return;
+    await renewPdfWorkerLock_(jobRef, workerOwner, 10 * 60 * 1000);
+    await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+  };
+  const updateSummary = async (patch) => {
+    if (workerOwner) return patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, patch);
+    return ticketPdfRef.update(patch);
+  };
+  await verifyWorker();
   const resultsSnap = await jobRef.child("results").get();
   const results = resultsSnap.val() || {};
 
@@ -35802,7 +34547,11 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
     requestedCount,
   });
 
+  await verifyWorker();
   const now = Date.now();
+  if (!recon.ok && workerContext?.preserveVerifiedReady===true &&
+      tVal?.pdf?.status==="ready" && tVal.pdf.artifactsConfirmed===true)
+    throw pdfStartConflict_("pdf_verified_ready_review_required","Existing verified readiness is preserved; Drive reconciliation requires review.");
 
   if (recon.ok) {
     const latest = recon.matched[recon.matched.length - 1] || null;
@@ -35833,7 +34582,14 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
       await jobRef.update(repairUpdates);
     }
 
-    await ticketPdfRef.update({
+    if (workerOwner) {
+      // Drive has positively verified the expected set and any result rows
+      // have been reconciled. Only now may this worker mark its job done.
+      await verifyWorker();
+      await commitPdfWorkerCheckpoint_(jobRef, workerOwner, { status: "done", nextRunAt: 0 });
+    }
+
+    await updateSummary({
       status: "ready",
       jobStatus: "done",
       latestJobId: jobId,
@@ -35888,7 +34644,12 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
   const supportCode = buildPdfSupportCode_(ticketId, jobId);
   const publicError = buildPdfPublicFailureMessage_(supportCode);
 
-  await ticketPdfRef.update({
+  if (workerOwner) {
+    await verifyWorker();
+    await commitPdfWorkerCheckpoint_(jobRef, workerOwner, { status: "error", mode: "failed", nextRunAt: 0 });
+  }
+
+  await updateSummary({
     status: "error",
     jobStatus: "incomplete",
     latestJobId: jobId,
@@ -35944,8 +34705,1155 @@ async function finalizeTicketPdfState_(ticketPdfRef, jobRef, ticketId, jobId, re
 
 
 
+// ================= MSI PDF Package A: worker execution safety =================
+// Result counts describe RTDB rows, NOT independent Drive verification.
+function countPdfWorkerResultRows_(results) {
+  let doneCount = 0;
+  let errorCount = 0;
+  for (const [index, row] of Object.entries(results || {})) {
+    if (!/^\d+$/.test(index) || !row) continue;
+    const status = String(row.status || "").toLowerCase();
+    if (status === "done") doneCount++;
+    if (status === "error") errorCount++;
+  }
+  return { doneCount, errorCount };
+}
+
+function pdfWorkerControlError_(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function pdfWorkerOwnsLock_(lock, owner, now = Date.now()) {
+  return !!owner && lock?.owner === owner && Number(lock.expiresAt || 0) > now;
+}
+
+// Package A.1: RTDB may initially pass null or stale cached data. Returning
+// undefined at that point aborts before the server can validate the value.
+// A rejected guard proposes only the unchanged value (including null).
+// RTDB's compare-and-set transaction retries on a server mismatch. A no-op
+// commit is NOT authorization: check the final callback's decision separately.
+async function guardedPdfWorkerTransaction_(ref, label, mutate) {
+  let applied = false;
+  let callbackCount = 0;
+  let firstNull = false;
+  const tx = await ref.transaction((current) => {
+    callbackCount++;
+    if (callbackCount === 1) firstNull = current == null;
+    applied = false;
+    const next = mutate(current);
+    if (next === undefined) return current == null ? null : current;
+    applied = true;
+    return next;
+  }, undefined, false);
+  const accepted = tx.committed === true && applied;
+  if (!accepted || firstNull) {
+    console.log("[PDF worker A.1] guarded transaction", {
+      operation: label, accepted, committed: tx.committed === true,
+      callbackCount, firstNull,
+    });
+  }
+  return { ...tx, accepted, snapshot: tx.snapshot };
+}
+
+async function renewPdfWorkerLock_(jobRef, owner, leaseMs) {
+  const tx = await guardedPdfWorkerTransaction_(jobRef.child("lock"), "renew_lock", (current) => {
+    const now = Date.now();
+    if (!pdfWorkerOwnsLock_(current, owner, now)) return;
+    return { ...current, expiresAt: now + leaseMs };
+  });
+  if (!tx.accepted) {
+    throw pdfWorkerControlError_("pdf_worker_lock_lost", "PDF execution lock is no longer owned.");
+  }
+}
+
+async function releasePdfWorkerLock_(jobRef, owner) {
+  const tx = await guardedPdfWorkerTransaction_(jobRef.child("lock"), "release_lock", (current) => {
+    if (!current || current.owner !== owner) return;
+    return { owner: "", expiresAt: 0 };
+  });
+  if (!tx.accepted || tx.snapshot.val()?.owner !== "" || Number(tx.snapshot.val()?.expiresAt) !== 0) {
+    console.warn("[PDF worker A.1] lock release not confirmed; no foreign lock cleared");
+  }
+  return tx;
+}
+
+// Cursor/status and counts commit together from the actual result rows.
+// A worker may advance its checkpoint, never rewind it. Explicit authorized
+// repair remains responsible for reopening/rewinding before a worker runs.
+async function commitPdfWorkerCheckpoint_(jobRef, owner, patch, expectedCursor = null) {
+  const tx = await guardedPdfWorkerTransaction_(jobRef, "checkpoint", (current) => {
+    if (!current || !pdfWorkerOwnsLock_(current.lock, owner)) return;
+    if (expectedCursor !== null && current.cursor !== expectedCursor) return;
+    if (patch.cursor !== undefined &&
+        (!Number.isSafeInteger(patch.cursor) || patch.cursor < Number(current.cursor || 0))) return;
+    return {
+      ...current,
+      ...patch,
+      ...countPdfWorkerResultRows_(current.results),
+      updatedAt: Date.now(),
+    };
+  });
+  if (!tx.accepted) {
+    throw pdfWorkerControlError_("pdf_worker_checkpoint_conflict", "PDF checkpoint ownership or cursor changed.");
+  }
+  return tx.snapshot.val();
+}
+
+// All worker summary updates must retain the current job identity. A failed
+// read or transaction is not authorization to overwrite another job.
+async function patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, patch) {
+  const tx = await guardedPdfWorkerTransaction_(ticketPdfRef, "ticket_patch", (current) => {
+    if (!current || String(current.latestJobId || "").trim() !== String(jobId)) return;
+    const changes = typeof patch === "function" ? patch(current) : patch;
+    return { ...current, ...changes };
+  });
+  if (!tx.accepted) {
+    throw pdfWorkerControlError_("pdf_worker_current_job_changed", "Ticket no longer identifies this PDF job as current.");
+  }
+  return tx.snapshot.val();
+}
+
+async function assertCurrentPdfWorkerJob_(ticketPdfRef, jobId) {
+  const snap = await ticketPdfRef.child("latestJobId").get();
+  if (String(snap.val() || "").trim() !== String(jobId)) {
+    throw pdfWorkerControlError_("pdf_worker_current_job_changed", "Current PDF job could not be verified.");
+  }
+}
+// ================= END MSI PDF Package A helpers =================
+
+// Complete an authorized current job without any further rendering. This
+// reuses the established Drive check, access finalization and email guard.
+async function completePdfWorkerJob_({ jobRef, ticketPdfRef, ticketId, jobId, rendererId, requestedCount, lockOwner }) {
+  const readyOk = await finalizeTicketPdfState_(
+    ticketPdfRef, jobRef, ticketId, jobId, rendererId, requestedCount,
+    { workerLockOwner: lockOwner }
+  );
+  if (!readyOk) return false;
+
+  await renewPdfWorkerLock_(jobRef, lockOwner, 10 * 60 * 1000);
+  await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+  // ✅ Finalize ticket after PDFs are ready (prevents future modifications/publish)
+  await admin.database().ref(`tickets/${ticketId}/access`).transaction((cur) => {
+    cur = cur || {};
+    if (cur.isFinalized === true) return; // already finalized
+    return {
+      ...cur,
+      isFinalized: true,
+      finalizedAt: Date.now(),
+      finalizedReason: "pdf_ready_v2",
+      finalizedJobId: jobId,
+    };
+  });
+
+  // email after ready (custom email)
+  const shouldSend = await markPdfReadyEmailSentOnce(ticketId);
+  if (shouldSend) {
+    try {
+      const tSnap2 = await admin.database().ref(`tickets/${ticketId}`).get();
+      const tVal2 = tSnap2.val() || {};
+      const folderLink = String(tVal2?.pdf?.drive?.ticketFolderLink || "").trim();
+      if (!folderLink) throw new Error("folderLink missing");
+
+      await notifyHostPdfsReadyFolderOnly_({ ticketId, tVal: tVal2, folderLink });
+      await syncPdfReadyStatusMirror_(ticketId);
+    } catch (e) {
+      console.warn("[pdfReadyEmail] failed; will allow retry", ticketId, String(e?.message || e));
+      await admin.database().ref(`tickets/${ticketId}/status/pdfReadyEmailSent`).set(false);
+    }
+  }
+  return true;
+}
+
+// ================= MSI PDF Package B.1 — offline integration candidate =================
+// One identity per logical successor, not per cursor. Build outside the RTDB
+// transaction callback so a compare-and-set retry cannot rotate its identity.
+function makePdfSchedulingIntent_(jobId, cursor, rendererId, notBeforeMs) {
+  const project = String(process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+  const location = String(process.env.TASKS_LOCATION || 'europe-west1').trim();
+  const queue = String(process.env.TASKS_QUEUE || 'pdf-jobs-euw1').trim();
+  if (!project || project !== firebaseProjectId || !process.env.TASK_RUNPDF_URL ||
+      !Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(notBeforeMs) ||
+      !['gasA', 'gasB'].includes(rendererId)) {
+    throw new Error('Invalid PDF scheduling configuration or checkpoint.');
+  }
+  const operationId = require('crypto').randomBytes(16).toString('hex');
+  const targetFingerprint = pdfSchedulingTargetFingerprint_(project, location, queue);
+  const taskName = tasks.taskPath(project, location, queue, `pdf-${operationId}-${jobId}-${cursor}`);
+  return { schemaVersion: 1, operationId, taskName, targetFingerprint, cursor, rendererId,
+    scheduledFor: Math.ceil(notBeforeMs / 1000) * 1000,
+    state: 'pending', attemptCount: 0, createdAt: Date.now(), lastAttemptAt: 0,
+    lastErrorCode: 0, confirmedAt: 0 };
+}
+
+function pdfSchedulingTargetFingerprint_(project, location, queue) {
+  const url = String(process.env.TASK_RUNPDF_URL || '').trim();
+  const sa = String(process.env.TASKS_INVOKER_SA || '').trim() || `cloud-tasks-invoker@${project}.iam.gserviceaccount.com`;
+  return require('crypto').createHash('sha256').update(JSON.stringify([project, location, queue, url, sa])).digest('hex');
+}
+
+// State transitions are fenced by the worker lock, current scheduling identity,
+// cursor and renderer. Never replace the result rows or the recovery manifest.
+async function patchPdfSchedulingIntent_(jobRef, owner, intent, mutate) {
+  const tx = await guardedPdfWorkerTransaction_(jobRef, 'schedule_intent', current => {
+    const s = current?.scheduling;
+    if (!current || !pdfWorkerOwnsLock_(current.lock, owner) ||
+        !s || s.schemaVersion !== 1 || s.operationId !== intent.operationId || s.taskName !== intent.taskName ||
+        s.cursor !== intent.cursor || s.rendererId !== intent.rendererId || s.scheduledFor !== intent.scheduledFor ||
+        s.targetFingerprint !== intent.targetFingerprint ||
+        current.cursor !== intent.cursor || current.rendererId !== intent.rendererId ||
+        !['queued','running','deferred','quota_wait'].includes(current.status)) return;
+    const next = mutate(s);
+    if (!next) return;
+    return { ...current, scheduling: next, updatedAt: Date.now() };
+  });
+  if (!tx.accepted) throw pdfWorkerControlError_('pdf_worker_checkpoint_conflict', 'PDF scheduling identity or ownership changed.');
+  return tx.snapshot.val().scheduling;
+}
+
+// B.1 worker and B.2 authenticated start/recovery use this same dispatch helper.
+// A positive GetTask verifies existence, not future execution success. A
+// tombstone / unavailable GetTask never authorizes a replacement task ID.
+async function dispatchPdfSchedulingIntent_({jobRef, ticketPdfRef, jobId, owner, intent, deadlineMs, attemptLimit = 3, assertDispatchAllowed = null}) {
+  if (![3,6].includes(attemptLimit)) throw new Error("Invalid PDF scheduling attempt limit.");
+  const project = String(process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+  const location = String(process.env.TASKS_LOCATION || 'europe-west1').trim();
+  const queue = String(process.env.TASKS_QUEUE || 'pdf-jobs-euw1').trim();
+  const parent = tasks.queuePath(project, location, queue);
+  const url = String(process.env.TASK_RUNPDF_URL || '').trim();
+  const sa = String(process.env.TASKS_INVOKER_SA || '').trim() || `cloud-tasks-invoker@${project}.iam.gserviceaccount.com`;
+  if (project !== firebaseProjectId || !url || !intent.taskName.startsWith(`${parent}/tasks/`) || intent.targetFingerprint !== pdfSchedulingTargetFingerprint_(project, location, queue)) {
+    throw new Error('PDF scheduling target no longer matches the persisted intent.');
+  }
+  const task = { name: intent.taskName, httpRequest: { httpMethod: 'POST', url,
+    headers: {'Content-Type':'application/json'},
+    body: Buffer.from(JSON.stringify({jobId: String(jobId), cursor: intent.cursor,
+      rendererId: intent.rendererId, operationId: intent.operationId})).toString('base64'),
+    oidcToken: {serviceAccountEmail: sa, audience: url}},
+    scheduleTime: {seconds: Math.floor(intent.scheduledFor / 1000)} };
+  const callOptions = {timeout: 10000, retry: null};
+  // Delays are bounded within this invocation; no retry of rendering occurs.
+  const backoff = [2000, 5000];
+  let s = intent;
+  // Treat any earlier attempt with an unknown outcome conservatively.
+  let uncertain = Number(s.attemptCount || 0) > 0;
+  const stopAt = Math.min(Number(deadlineMs), Date.now() + 60_000);
+  for (let i = 0; i < 3; i++) {
+    await renewPdfWorkerLock_(jobRef, owner, 10 * 60 * 1000);
+    await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+    if (Date.now() + 10_000 > stopAt) {
+      return patchPdfSchedulingIntent_(jobRef, owner, intent, cur =>
+        ['pending','uncertain'].includes(cur.state) ? {...cur, state:'review_required',
+          outcomeUncertain: Number(cur.attemptCount || 0) > 0, reviewReason:'worker_time_budget'} : undefined);
+    }
+    if (assertDispatchAllowed) await assertDispatchAllowed();
+    s = await patchPdfSchedulingIntent_(jobRef, owner, intent, cur => {
+      if (!['pending','uncertain'].includes(cur.state) || Number(cur.attemptCount || 0) >= attemptLimit) return;
+      return {...cur, state:'uncertain', outcomeUncertain:true, attemptCount: Number(cur.attemptCount || 0) + 1, lastAttemptAt: Date.now()};
+    });
+    if (Date.now() + 10_000 > stopAt) {
+      return patchPdfSchedulingIntent_(jobRef, owner, intent, cur =>
+        cur.state === 'uncertain' ? {...cur, state:'review_required', outcomeUncertain:uncertain,
+          reviewReason:'worker_time_budget'} : undefined);
+    }
+    if (assertDispatchAllowed) {
+      await assertDispatchAllowed();
+      if (Date.now()+10_000>stopAt) throw pdfStartConflict_('pdf_recovery_time_budget','PDF recovery RPC budget exhausted.');
+    }
+    let evidence = '';
+    let code = 0;
+    try {
+      const [created] = await tasks.createTask({parent, task}, callOptions);
+      if (created?.name === intent.taskName) evidence = 'create_ack';
+      else code = -1;
+    } catch (e) {
+      code = Number(e?.code);
+      if (!Number.isInteger(code) || code <= 0) code = -1;
+    }
+    if (!evidence && code === 6) {
+      uncertain = true;
+      if (assertDispatchAllowed) await assertDispatchAllowed();
+      try {
+        if (Date.now() + 10_000 > stopAt) throw new Error('Scheduling reconciliation budget exhausted.');
+        const [existing] = await tasks.getTask({name: intent.taskName}, callOptions);
+        if (existing?.name === intent.taskName) evidence = 'get_task';
+      } catch (_) { /* no proof of live task: preserve the same name */ }
+    }
+    if (evidence) {
+      await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+      s = await patchPdfSchedulingIntent_(jobRef, owner, intent, cur =>
+        cur.state === 'uncertain' ? {...cur, state:'confirmed', outcomeUncertain:false, confirmedAt:Date.now(), confirmationEvidence:evidence, lastErrorCode:0} : undefined);
+      console.log('[PDF scheduling B.1] confirmed', {jobId, operationId:s.operationId, cursor:s.cursor, attemptCount:s.attemptCount, evidence});
+      return s;
+    }
+    await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+    if (![3,5,7,16].includes(code)) uncertain = true;
+    const retryable = [4,8,14].includes(code);
+    const state = retryable && i < 2 && s.attemptCount < attemptLimit && Date.now() + backoff[i] + 10_000 <= stopAt ? 'uncertain' : 'review_required';
+    s = await patchPdfSchedulingIntent_(jobRef, owner, intent, cur =>
+      cur.state === 'uncertain' ? {...cur, state, lastErrorCode:code, outcomeUncertain:uncertain} : undefined);
+    if (state === 'review_required') {
+      console.error('[PDF scheduling B.1] continuation requires reconciliation', {jobId, operationId:s.operationId, cursor:s.cursor, attemptCount:s.attemptCount, code, uncertain});
+      return s;
+    }
+    await new Promise(resolve => setTimeout(resolve, backoff[i]));
+  }
+  throw new Error('PDF scheduling retry loop ended unexpectedly.');
+}
+
+// Every worker continuation persists its successor and checkpoint in ONE
+// guarded job transaction. B.2 will recover a crash between this transaction
+// and task creation; B.1 does not independently deploy this candidate.
+async function commitPdfSuccessor_(jobRef, owner, patch, expectedCursor, jobId, rendererId, scheduledFor) {
+  const intent = makePdfSchedulingIntent_(jobId, patch.cursor ?? expectedCursor, rendererId, scheduledFor);
+  return commitPdfWorkerCheckpoint_(jobRef, owner, {...patch, scheduling: intent}, expectedCursor);
+}
+// ================= END MSI PDF Package B.1 =================
+
+// ================= MSI PDF Package B.2 — offline integration candidate =================
+// Serialize authenticated start requests before creating/reopening jobs. The
+// account lifecycle lease is acquired by the caller before this ticket lease.
+function pdfStartConflict_(code, message) {
+  const e = new Error(message); e.code = code; e.statusCode = 409; return e;
+}
+
+async function acquirePdfStartLease_(ticketRef, uid, owner, leaseMs = 180_000) {
+  if (![180_000,360_000].includes(leaseMs)) throw new Error("Invalid PDF start lease duration.");
+  const tx = await guardedPdfWorkerTransaction_(ticketRef, 'start_lease', t => {
+    if (!t || t.ownerUid !== uid || t.access?.isDeleted === true ||
+        Number(t.pdfStartLease?.expiresAt || 0) > Date.now()) return;
+    return {...t, pdfStartLease:{owner, expiresAt:Date.now()+leaseMs}};
+  });
+  if (!tx.accepted || !pdfWorkerOwnsLock_(tx.snapshot.val()?.pdfStartLease, owner))
+    throw pdfStartConflict_('pdf_start_busy', 'PDF start is already in progress or the ticket changed.');
+  return tx.snapshot.val();
+}
+
+async function releasePdfStartLease_(ticketRef, owner) {
+  if (!ticketRef || !owner) return;
+  await guardedPdfWorkerTransaction_(ticketRef.child('pdfStartLease'), 'start_release', cur => {
+    if (!cur || cur.owner !== owner) return;
+    return null;
+  });
+}
+
+async function assertPdfStartLease_(ticketRef, uid, owner, deadlineMs, expectedJobId, expectedCount) {
+  if (Date.now()+2000 > deadlineMs) throw pdfStartConflict_('pdf_start_time_budget', 'PDF scheduling needs another controlled attempt.');
+  const t = (await ticketRef.get()).val();
+  if (!t || t.ownerUid !== uid || t.access?.isDeleted === true ||
+      !pdfWorkerOwnsLock_(t.pdfStartLease, owner) ||
+      !isPaidStatus_(t.access?.paymentStatus) ||
+      Number(t.commercial?.pdfQrQuantity || t.pdfQrQuantity || t.billableTicketQuantity || 0) !== expectedCount ||
+      String(t.pdf?.latestJobId || '') !== String(expectedJobId || ''))
+    throw pdfStartConflict_('pdf_start_state_changed', 'PDF start ownership, purchase, or current job changed.');
+  return t;
+}
+
+// A lock on the whole existing job avoids creating an orphan lock under a
+// missing record. Terminal jobs may be locked ONLY for verified repair.
+async function acquirePdfSchedulingJobLock_(jobRef, ticketId, owner, terminal = false) {
+  const tx = await guardedPdfWorkerTransaction_(jobRef, 'start_job_lock', j => {
+    const eligible = terminal ? ['error','incomplete','failed','done'].includes(j?.status) :
+      ['queued','running','deferred','quota_wait'].includes(j?.status) && j.mode !== 'failed';
+    if (!j || j.ticketId !== ticketId || !eligible || Number(j.lock?.expiresAt || 0)>Date.now()) return;
+    return {...j,lock:{owner,expiresAt:Date.now()+600_000}};
+  });
+  return tx.accepted && pdfWorkerOwnsLock_(tx.snapshot.val()?.lock, owner);
+}
+
+function pdfScheduleOutcome_(schedulingState, schedulingReason, intent = null) {
+  return {schedulingState,schedulingReason,schedulingConfirmed:schedulingState==='confirmed',
+    schedulingOperationId:intent?.operationId || null};
+}
+
+// Recovery may retry only the same unclaimed, persisted scheduling operation.
+// A positive GetTask observation is NOT evidence that the worker completed.
+// Never automatically mint a replacement for a disappeared task, a legacy
+// job, or an expired executing claim. Those require B.3/D reconciliation.
+async function recoverPdfSchedulingIntent_({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,assertDispatchAllowed=null}) {
+  const review = reason => pdfScheduleOutcome_('review_required',reason,intent);
+  if (!intent || intent.schemaVersion!==1 || !/^[0-9a-f]{32}$/.test(intent.operationId || '') ||
+      !Number.isSafeInteger(intent.attemptCount) || intent.attemptCount<0 || intent.attemptCount>6 ||
+      !Number.isSafeInteger(intent.scheduledFor) || !Number.isSafeInteger(intent.createdAt) ||
+      !['pending','uncertain','confirmed','review_required','executing'].includes(intent.state))
+    return review('invalid_scheduling_intent');
+  if (intent.state==='executing' || intent.executionStartedAt || intent.executionOwner)
+    return review('execution_outcome_requires_drive_review');
+  const project=String(process.env.GCLOUD_PROJECT || process.env.GOOGLE_CLOUD_PROJECT || '').trim();
+  const location=String(process.env.TASKS_LOCATION || 'europe-west1').trim();
+  const queue=String(process.env.TASKS_QUEUE || 'pdf-jobs-euw1').trim();
+  if (project!==firebaseProjectId || !String(process.env.TASK_RUNPDF_URL || '').trim() ||
+      intent.targetFingerprint!==pdfSchedulingTargetFingerprint_(project,location,queue) ||
+      intent.taskName!==tasks.taskPath(project,location,queue,`pdf-${intent.operationId}-${jobId}-${intent.cursor}`))
+    return review('scheduling_target_changed');
+  if (Date.now()+12_000>deadlineMs) return review('start_time_budget');
+  // No RPC could have occurred before the durable first-attempt marker.
+  if (intent.attemptCount===0) {
+    if (intent.state!=='pending' && !(intent.state==='review_required' && intent.reviewReason==='worker_time_budget'))
+      return review('invalid_unattempted_state');
+    if (intent.state!=='pending') intent=await patchPdfSchedulingIntent_(jobRef,owner,intent,cur=>({...cur,state:'pending'}));
+    const s=await dispatchPdfSchedulingIntent_({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,assertDispatchAllowed});
+    return pdfScheduleOutcome_(s.state,s.state==='confirmed'?'dispatch_confirmed':'dispatch_requires_review',s);
+  }
+  if (intent.state==='pending') return review('invalid_attempted_pending_state');
+  await assertCurrentPdfWorkerJob_(ticketPdfRef,jobId);
+  let absent=false, observed=false, lookupCode=0;
+  if (assertDispatchAllowed) {
+    await assertDispatchAllowed();
+    if (Date.now()+10_000>deadlineMs) throw pdfStartConflict_('pdf_recovery_time_budget','PDF recovery lookup budget exhausted.');
+  }
+  try {
+    const [existing]=await tasks.getTask({name:intent.taskName},{timeout:10000,retry:null});
+    observed=existing?.name===intent.taskName;
+    if (!observed) lookupCode=-1;
+  } catch(e) { lookupCode=Number(e?.code)||-1; absent=lookupCode===5; }
+  if (observed) {
+      await assertCurrentPdfWorkerJob_(ticketPdfRef,jobId);
+      const s=await patchPdfSchedulingIntent_(jobRef,owner,intent,cur=>
+        ({...cur,state:'confirmed',outcomeUncertain:false,confirmedAt:cur.confirmedAt||Date.now(),
+          confirmationEvidence:'recovery_get_task',lastRecoveryCheckAt:Date.now(),lastErrorCode:0}));
+      return pdfScheduleOutcome_('confirmed','existing_task_verified',s);
+  }
+  await assertCurrentPdfWorkerJob_(ticketPdfRef,jobId);
+  intent=await patchPdfSchedulingIntent_(jobRef,owner,intent,cur=>({...cur,lastRecoveryCheckAt:Date.now(),lastRecoveryLookupCode:lookupCode}));
+  if (!absent) return review('task_lookup_uncertain');
+  // NOT_FOUND does not distinguish an expired task from a tombstone. A
+  // confirmed-but-disappeared task and ALREADY_EXISTS need protected review.
+  if (intent.state==='confirmed' || intent.lastErrorCode===6) return review('task_missing_or_tombstoned');
+  if (intent.state==='review_required' && intent.outcomeUncertain!==true) return review('definitive_dispatch_failure');
+  if (![0,-1,4,8,14].includes(Number(intent.lastErrorCode || 0))) return review('dispatch_error_requires_review');
+  if (intent.attemptCount>=6) return review('recovery_attempt_budget_exhausted');
+  // At most six total create attempts, no rapid repeated starts. Keep the original
+  // timestamp and task name. Old intents are never automatically recreated.
+  if (Date.now()-Number(intent.createdAt)>12*60*60*1000) return review('scheduling_intent_too_old');
+  if (Date.now()-Number(intent.lastAttemptAt || 0)<30_000)
+    return pdfScheduleOutcome_('review_required','recovery_cooldown',intent);
+  if (Date.now()+12_000>deadlineMs) return review('start_time_budget');
+  await assertCurrentPdfWorkerJob_(ticketPdfRef,jobId);
+  intent=await patchPdfSchedulingIntent_(jobRef,owner,intent,cur=>
+    ['uncertain','review_required'].includes(cur.state) && !cur.executionStartedAt ?
+      {...cur,state:'uncertain',outcomeUncertain:true,lastRecoveryAt:Date.now()} : undefined);
+  const s=await dispatchPdfSchedulingIntent_({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,attemptLimit:6,assertDispatchAllowed});
+  return pdfScheduleOutcome_(s.state,s.state==='confirmed'?'recovery_dispatch_confirmed':'recovery_dispatch_requires_review',s);
+}
+
+// Called only after authenticated start/payment/lifecycle checks and while
+// the per-ticket start lease is held. Re-read all execution state AFTER the
+// per-job lock, repair the active summary, then recover the existing intent.
+async function continueManagedPdfStart_({jobRef,ticketPdfRef,ticketId,jobId,expectedGuests,assertStartCurrent,deadlineMs,assertDispatchAllowed=null,expectedOperationId=undefined,durableRenewal=null}) {
+  const owner=`schedule-${require('crypto').randomBytes(16).toString('hex')}`;
+  let acquired=false;
+  try {
+    await assertStartCurrent(jobId);
+    acquired=await acquirePdfSchedulingJobLock_(jobRef,ticketId,owner);
+    if (!acquired) return pdfScheduleOutcome_('busy','job_lock_busy_or_not_active');
+    const t=await assertStartCurrent(jobId);
+    const j=(await jobRef.get()).val();
+    if (!j || j.ticketId!==ticketId || !pdfWorkerOwnsLock_(j.lock,owner) ||
+        !['queued','running','deferred','quota_wait'].includes(j.status) || j.mode==='failed' ||
+        !['gasA','gasB'].includes(j.rendererId) || !Number.isSafeInteger(j.cursor) || j.cursor<0 ||
+        j.cursor>expectedGuests.length || j.requestedCount!==expectedGuests.length ||
+        !arraysEqual_(normalizeGuestsFromJob_(j.guests),expectedGuests) ||
+        !Number.isSafeInteger(j.doneCount) || j.doneCount<0 || !Number.isSafeInteger(j.errorCount) || j.errorCount<0 ||
+        j.doneCount+j.errorCount>j.requestedCount ||
+        !Number.isSafeInteger(j.nextRunAt) || j.nextRunAt<0)
+      return pdfScheduleOutcome_('review_required','job_checkpoint_invalid');
+    const p=t.pdf || {};
+    const activePdf=cur=>cur && String(cur.latestJobId||'')===String(jobId) &&
+      !['error','ready'].includes(String(cur.status||'').toLowerCase()) &&
+      !['ready','support_required'].includes(String(cur.publicStatus||'').toLowerCase()) &&
+      !['error','incomplete','failed','done','superseded'].includes(String(cur.jobStatus||'').toLowerCase()) &&
+      cur.artifactsConfirmed!==true;
+    if (!activePdf(p)) return pdfScheduleOutcome_('review_required','ticket_not_active');
+    const intent=j.scheduling;
+    if (expectedOperationId !== undefined && (intent?.operationId !== expectedOperationId ||
+        classifyPdfRecoveryJob_({...j,lock:{owner:"",expiresAt:0}},Date.now()) !== "recover" ||
+        !pdfRecoveryTicketScope_(t,j,jobId,Date.now())))
+      return pdfScheduleOutcome_("review_required","host_status_changed",intent);
+    if (!intent) return pdfScheduleOutcome_('review_required','legacy_job_requires_reconciliation');
+    if (intent.cursor!==j.cursor || intent.rendererId!==j.rendererId)
+      return pdfScheduleOutcome_('review_required','scheduling_checkpoint_mismatch',intent);
+    if (intent.state==='executing' || intent.executionStartedAt || intent.executionOwner)
+      return pdfScheduleOutcome_('review_required','execution_outcome_requires_drive_review',intent);
+    const mirrored=await guardedPdfWorkerTransaction_(ticketPdfRef,'start_schedule_mirror',cur=>{
+      if (!activePdf(cur)) return;
+      return {...cur,rendererId:j.rendererId,status:j.status,jobStatus:j.status,requestedCount:j.requestedCount,
+        doneCount:j.doneCount,errorCount:j.errorCount,nextRunAt:j.nextRunAt,updatedAt:Date.now()};
+    });
+    if (!mirrored.accepted) return pdfScheduleOutcome_('review_required','ticket_summary_changed',intent);
+    await assertStartCurrent(jobId);
+    if (durableRenewal) return await durableRenewal({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,assertDispatchAllowed});
+    return await recoverPdfSchedulingIntent_({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,assertDispatchAllowed});
+  } finally {
+    // Also attempt an ownership-checked release if acquisition ACK was lost.
+    try { await releasePdfWorkerLock_(jobRef,owner); }
+    catch(e) { console.warn('[PDF scheduling B.2] start job lock cleanup not confirmed',{jobId,code:e?.code||null}); }
+  }
+}
+// ================= END MSI PDF Package B.2 =================
+
+// ================= MSI PDF Package B.3 — bounded DEV recovery =================
+const PDF_RECOVERY_ACTIVE_STATES_ = ['queued','running','deferred','quota_wait'];
+const PDF_RECOVERY_PAGE_SIZE_ = 3;
+const PDF_RECOVERY_RUN_MS_ = 95_000;
+const PDF_RECOVERY_LEASE_MS_ = 240_000;
+const PDF_RECOVERY_GRACE_MS_ = 120_000;
+
+function pdfRecoverySafeKey_(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 &&
+    !/[.#$\[\]\/\x00-\x1f\x7f]/.test(value);
+}
+
+// Read-only classification. No queue lookup or rendering on uncertain execution.
+function classifyPdfRecoveryJob_(j, now) {
+  if (!j || !PDF_RECOVERY_ACTIVE_STATES_.includes(j.status) || j.mode==='failed') return 'inactive';
+  const lockExpiry=Number(j.lock?.expiresAt||0);
+  if (!Number.isSafeInteger(lockExpiry)||lockExpiry<0) return 'invalid_job_lock';
+  if (lockExpiry>now) return 'worker_busy';
+  const s=j.scheduling;
+  if (!s) return 'legacy_job_requires_reconciliation';
+  if (s.state==='executing' || s.executionStartedAt || s.executionOwner) return 'execution_outcome_requires_drive_review';
+  if (!Number.isSafeInteger(s.scheduledFor) || s.scheduledFor<=0 || !Number.isSafeInteger(s.createdAt) || s.createdAt<=0 || s.createdAt>now ||
+      !Number.isSafeInteger(s.attemptCount) || s.attemptCount<0 || s.attemptCount>6 ||
+      s.schemaVersion!==1 || !/^[0-9a-f]{32}$/.test(s.operationId||'') ||
+      s.cursor!==j.cursor || s.rendererId!==j.rendererId) return 'invalid_scheduling_intent';
+  const counts=countPdfWorkerResultRows_(j.results);
+  if (counts.doneCount!==j.doneCount || counts.errorCount!==j.errorCount) return 'job_checkpoint_requires_review';
+  if (s.state==='confirmed') return now < s.scheduledFor+PDF_RECOVERY_GRACE_MS_ ? 'scheduled' :
+    now-Number(s.lastRecoveryCheckAt||0)<300_000 ? 'recovery_cooldown' : 'verify_confirmed';
+  if (!['pending','uncertain','review_required'].includes(s.state)) return 'invalid_scheduling_intent';
+  if (s.attemptCount===0) return s.state==='pending' || (s.state==='review_required' && s.reviewReason==='worker_time_budget') ? 'recover' : 'invalid_scheduling_intent';
+  if (s.state==='pending') return 'invalid_scheduling_intent';
+  if (s.lastErrorCode===6) return now-Number(s.lastRecoveryCheckAt||0)<300_000 ? 'recovery_cooldown' : 'verify_confirmed';
+  if (s.state==='review_required' && s.outcomeUncertain!==true) return 'definitive_dispatch_failure';
+  if (![0,-1,4,8,14].includes(Number(s.lastErrorCode||0))) return 'dispatch_error_requires_review';
+  if (s.attemptCount>=6) return now-Number(s.lastRecoveryCheckAt||0)<300_000 ? 'recovery_cooldown' : 'verify_confirmed';
+  if (now-s.createdAt>12*60*60*1000) return 'scheduling_intent_too_old';
+  if (now-Number(s.lastAttemptAt||0)<30_000 || now-Number(s.lastRecoveryCheckAt||0)<300_000) return 'recovery_cooldown';
+  return 'recover';
+}
+
+// ================= MSI PDF Package E.3B — durable unclaimed continuation =================
+// A task name is disposable, not the paid order. Only an unclaimed, exact
+// checkpoint can be renewed. Any execution claim remains Drive-review-only.
+// Two persisted NOT_FOUND observations, at least one sweep apart, are
+// required. The job lock and current operation ID fence a late old delivery.
+const PDF_DURABLE_MISSING_INTERVAL_ = 300_000;
+
+function pdfDurableCheckpointValid_(j) {
+  const guests=normalizeGuestsFromJob_(j?.guests);
+  if (!j || !['gasA','gasB'].includes(j.rendererId) || !Number.isSafeInteger(j.requestedCount) ||
+      j.requestedCount<=0 || guests.length!==j.requestedCount ||
+      !Number.isSafeInteger(j.cursor) || j.cursor<0 || j.cursor>guests.length ||
+      !Number.isSafeInteger(j.nextRunAt) || j.nextRunAt<0 ||
+      !Number.isSafeInteger(j.doneCount) || j.doneCount<0 ||
+      !Number.isSafeInteger(j.errorCount) || j.errorCount<0 ||
+      !['immediate','deferred','quota_wait'].includes(j.mode)) return false;
+  const guestEntries=Object.entries(j.guests||{});
+  if (guestEntries.length!==guests.length || guestEntries.some(([key,v],i)=>
+      key!==String(i)||typeof v!=='string'||v.trim()!==guests[i])) return false;
+  const raw=j.results||{}, rows=new Map(), ids=new Set();
+  let missing=null;
+  if (j.repairMissingOnly===true) {
+    const list=Array.isArray(j.repairMissingIndexes)?j.repairMissingIndexes:Object.values(j.repairMissingIndexes||{});
+    if (!list.length || list.some(i=>!Number.isSafeInteger(i)||i<0||i>=guests.length)||new Set(list).size!==list.length) return false;
+    missing=new Set(list);
+  }
+  for (const [key,row] of Object.entries(raw)) {
+    if (row==null) continue;
+    const i=Number(key);
+    if (!Number.isSafeInteger(i)||i<0||i>=guests.length||String(i)!==key||
+        typeof row!=='object'||String(row.guestName??'').trim()!==guests[i]) return false;
+    const status=row.status;
+    if (status==='done') {
+      const id=row.pdfFileId;
+      if (typeof id!=='string'||!id.trim()||ids.has(id)) return false;
+      ids.add(id);
+    } else if ((status!=='error' && !(status==='repair_pending' && missing?.has(i))) ||
+        row.pdfFileId || row.webViewLink || row.downloadLink) return false;
+    if (i>=j.cursor && (!missing || missing.has(i)) && status!=='repair_pending') return false;
+    if (status==='repair_pending' && (i<j.cursor || row.pdfFileId)) return false;
+    rows.set(i,status);
+  }
+  for (let i=0;i<guests.length;i++) {
+    if (missing && !missing.has(i)) {
+      if (rows.get(i)!=='done') return false;
+    } else if (i<j.cursor && !['done','error'].includes(rows.get(i))) return false;
+  }
+  const counts=countPdfWorkerResultRows_(raw);
+  return counts.doneCount===j.doneCount && counts.errorCount===j.errorCount;
+}
+
+function pdfDurableRenewalEligible_(j,now) {
+  const d=classifyPdfRecoveryJob_(j,now), s=j?.scheduling;
+  if (!['verify_confirmed','recovery_cooldown','scheduling_intent_too_old','recover'].includes(d) ||
+      !s || s.state==='executing' || s.executionStartedAt || s.executionOwner ||
+      s.attemptCount<1 || !pdfDurableCheckpointValid_(j) ||
+      [s.lastAttemptAt,s.lastRecoveryCheckAt,s.confirmedAt].some(v=>v!=null && (!Number.isSafeInteger(v)||v<0||v>now)) ||
+      (s.lastErrorCode!=null && !Number.isSafeInteger(s.lastErrorCode))) return false;
+  if (s.state==='confirmed') return Number(s.lastErrorCode||0)===0;
+  if (!['uncertain','review_required'].includes(s.state) || s.outcomeUncertain!==true ||
+      ![0,-1,4,6,8,14].includes(Number(s.lastErrorCode||0))) return false;
+  return s.lastErrorCode===6 || s.attemptCount>=6 || now-s.createdAt>12*60*60*1000;
+}
+
+function classifyPdfDurableRecoveryJob_(j,now,enabled) {
+  const base=classifyPdfRecoveryJob_(j,now);
+  if (!enabled || !pdfDurableRenewalEligible_(j,now)) return base;
+  const s=j.scheduling;
+  if (now<s.scheduledFor+PDF_RECOVERY_GRACE_MS_ || now<j.nextRunAt) return 'durable_wait';
+  if (now-Number(s.lastRecoveryCheckAt||0)<PDF_DURABLE_MISSING_INTERVAL_ ||
+      now-Number(s.lastAttemptAt||0)<30_000) return 'recovery_cooldown';
+  return 'durable_verify';
+}
+
+async function pdfDurableContinuationEnabled_() {
+  if (!pdfRecoveryProjectAllowed_() ||
+      process.env.PDF_SCHEDULING_RECOVERY_ENABLED !== 'true') {
+    return false;
+  }
+
+  const c = (
+    await admin.database()
+      .ref('pdfSchedulingRecovery/config')
+      .get()
+  ).val();
+
+  return c?.enabled === true &&
+    ['inspect', 'recover'].includes(c.mode) &&
+    c.durableContinuation === true;
+}
+
+// Called only under existing account, start, sweep and job leases. It makes
+// at most one GetTask call, never renders and never directly creates a task.
+// Renewal commits a fresh pending operation atomically; the next normal sweep
+// (or authenticated Resume) dispatches it using the unchanged B.2 helper.
+async function renewUnclaimedPdfContinuation_({jobRef,ticketPdfRef,jobId,owner,intent,deadlineMs,assertDispatchAllowed}) {
+  const outcome=(state,reason,op=intent)=>pdfScheduleOutcome_(state,reason,op);
+  const assertAllowed=async()=>{
+    if (!assertDispatchAllowed) throw pdfStartConflict_('pdf_durable_guard_required','Durable recovery requires scheduler authorization.');
+    await assertDispatchAllowed();
+    if (!(await pdfDurableContinuationEnabled_()) || await pdfRecoveryMode_()!=='recover' || Date.now()+12_000>deadlineMs)
+      throw pdfStartConflict_('pdf_durable_disabled_or_budget','Durable recovery disabled or time budget exhausted.');
+  };
+  await assertAllowed();
+  const before=(await jobRef.get()).val();
+  if (!before || !pdfWorkerOwnsLock_(before.lock,owner) || before.scheduling?.operationId!==intent.operationId ||
+      pdfAdminCanonical_(before.scheduling)!==pdfAdminCanonical_(intent) ||
+      classifyPdfDurableRecoveryJob_({...before,lock:{owner:'',expiresAt:0}},Date.now(),true)!=='durable_verify')
+    return outcome('review_required','durable_checkpoint_changed');
+  if (!pdfHostQueueTargetValid_(jobId,intent)) return outcome('review_required','scheduling_target_changed');
+  // Snapshot comparison covers rows, counters, manifest, mode, task identity,
+  // repair history and observation fields, not just the aggregate cursor.
+  const fingerprint=pdfAdminHash_(pdfAdminCanonical_({...before,lock:null}));
+  // Stable across our own observation writes, but not a changed checkpoint,
+  // manual retry, confirmation, renderer, manifest or result row.
+  const observationFingerprint=pdfAdminHash_(pdfAdminCanonical_({...before,lock:null,updatedAt:null,
+    scheduling:{...before.scheduling,lastRecoveryCheckAt:null,lastRecoveryLookupCode:null,durableMissingObservation:null}}));
+  let lookupCode=0, present=false;
+  try {
+    const [existing]=await tasks.getTask({name:intent.taskName},{timeout:10000,retry:null});
+    present=existing?.name===intent.taskName;
+    if (!present) lookupCode=-1;
+  } catch(e) { lookupCode=Number(e?.code)||-1; }
+  await assertAllowed();
+  await assertCurrentPdfWorkerJob_(ticketPdfRef,jobId);
+  const at=Date.now();
+  const prior=intent.durableMissingObservation;
+  const hasPrior=prior?.operationId===intent.operationId && Number.isSafeInteger(prior.at) && prior.at>0 &&
+    prior.at===intent.lastRecoveryCheckAt && prior.checkpointFingerprint===observationFingerprint &&
+    intent.lastRecoveryLookupCode===5 && at-prior.at>=PDF_DURABLE_MISSING_INTERVAL_;
+  const renew=lookupCode===5 && hasPrior;
+  // Persist the replacement identity before any RPC can use it. A lost commit
+  // acknowledgement is safe: the old task is fenced, and the next sweep sees
+  // the new pending operation. Do not retain an unbounded operation history.
+  let nextIntent=null;
+  if (renew) {
+    const count=before.durableContinuation?.renewalCount??0;
+    if (!Number.isSafeInteger(count)||count<0||count>=Number.MAX_SAFE_INTEGER)
+      return outcome('review_required','durable_renewal_count_invalid');
+    nextIntent={...makePdfSchedulingIntent_(jobId,intent.cursor,intent.rendererId,Math.max(at+5000,intent.scheduledFor,before.nextRunAt)),
+      durableRenewalCount:count+1,durablePriorOperationId:intent.operationId,durableRenewedAt:at,
+      durableRenewalReason:'unclaimed_task_missing',durablePriorAttemptCount:intent.attemptCount};
+  }
+  const tx=await guardedPdfWorkerTransaction_(jobRef,'durable_continuation_observation',current=>{
+    if (!current || !pdfWorkerOwnsLock_(current.lock,owner) ||
+        pdfAdminHash_(pdfAdminCanonical_({...current,lock:null}))!==fingerprint ||
+        classifyPdfDurableRecoveryJob_({...current,lock:{owner:'',expiresAt:0}},Date.now(),true)!=='durable_verify') return;
+    const cur=current.scheduling;
+    const next=nextIntent || (present?{...cur,state:'confirmed',outcomeUncertain:false,
+      confirmedAt:cur.confirmedAt||at,confirmationEvidence:'durable_get_task',lastErrorCode:0,
+      lastRecoveryCheckAt:at,lastRecoveryLookupCode:0,durableMissingObservation:null}:
+      {...cur,lastRecoveryCheckAt:at,lastRecoveryLookupCode:lookupCode,
+        durableMissingObservation:lookupCode===5?{operationId:cur.operationId,at,checkpointFingerprint:observationFingerprint}:null});
+    return {...current,scheduling:next,updatedAt:at,
+      ...(renew?{durableContinuation:{schemaVersion:1,renewalCount:next.durableRenewalCount,
+        lastPriorOperationId:cur.operationId,lastOperationId:next.operationId,lastCursor:next.cursor,
+        lastRenewedAt:at,lastReason:next.durableRenewalReason}}:{})};
+  });
+  if (!tx.accepted) throw pdfStartConflict_('pdf_durable_checkpoint_changed','Durable recovery checkpoint changed.');
+  const saved=tx.snapshot.val().scheduling;
+  if (renew) {
+    console.log('[PDF recovery E.3B] renewed unclaimed continuation',{jobId,cursor:saved.cursor,priorOperationId:intent.operationId,operationId:saved.operationId,renewalCount:saved.durableRenewalCount});
+    return outcome('pending','durable_continuation_renewed',saved);
+  }
+  if (present) return outcome('confirmed','existing_task_verified',saved);
+  return outcome('review_required',lookupCode===5?'durable_missing_observed':'task_lookup_uncertain',saved);
+}
+// ================= END MSI PDF Package E.3B =================
+
+function pdfRecoveryTicketScope_(t,j,jobId,now) {
+  const p=t?.pdf||{}, a=t?.access||{};
+  const quantity=Number(t?.commercial?.pdfQrQuantity||0)||Number(t?.pdfQrQuantity||0)||Number(t?.billableTicketQuantity||0)||0;
+  const guests=normalizeGuestsFromJob_(j?.guests);
+  const ticketGuests=Array.isArray(t?.form?.guestList)?t.form.guestList.map(v=>String(v??'').trim()).filter(Boolean):[];
+  const expires=Number(a.expiresAt||0);
+  if (!t || !j || !pdfRecoverySafeKey_(t.ownerUid) || a.isDeleted===true || !isPaidStatus_(a.paymentStatus) ||
+      !Number.isSafeInteger(quantity) || quantity<=0 || quantity!==j.requestedCount ||
+      guests.length!==quantity || !arraysEqual_(guests,ticketGuests) ||
+      (a.expiresAt!=null && (!Number.isFinite(expires)||expires<0|| (expires>0 && expires<=now))) ||
+      (!String(t.assets?.invitationUrl||'').trim() && !String(t.assets?.invitationPath||'').trim()) ||
+      p.latestJobId!==jobId || !PDF_RECOVERY_ACTIVE_STATES_.includes(p.jobStatus) ||
+      !['queued','running','deferred','quota_wait','generating','requested'].includes(p.status) ||
+      ['ready','support_required'].includes(p.publicStatus) || p.artifactsConfirmed===true ||
+      t.status?.pdfReady===true || t.status?.pdfReadyEmailSent===true ||
+      ['sent','sending','delivery_uncertain'].includes(t.status?.pdfReadyEmail?.state)) return null;
+  return {uid:t.ownerUid,quantity,guests};
+}
+
+// PDF recovery is restricted to recognized MSI environments.
+// Runtime project identity must match the configured Firebase project.
+function pdfRecoveryProjectAllowed_() {
+  const allowedProjects = [
+    'myspecialinvitation-dev',
+    'myspecialinvitation-1c8dd'
+  ];
+
+  const runtimeProject = String(
+    process.env.GCLOUD_PROJECT ||
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    ''
+  );
+
+  return allowedProjects.includes(firebaseProjectId) &&
+    runtimeProject === firebaseProjectId;
+}
+
+async function pdfRecoveryMode_() {
+  if (!pdfRecoveryProjectAllowed_() ||
+      process.env.PDF_SCHEDULING_RECOVERY_ENABLED !== 'true') {
+    return 'disabled';
+  }
+
+  const cfg = (
+    await admin.database()
+      .ref('pdfSchedulingRecovery/config')
+      .get()
+  ).val();
+
+  return cfg?.enabled === true &&
+    ['inspect', 'recover'].includes(cfg.mode)
+      ? cfg.mode
+      : 'disabled';
+}
+
+async function assertPdfRecoveryRun_(runtimeRef, owner, deadlineMs) {
+  if (Date.now()+12_000>deadlineMs) throw pdfStartConflict_('pdf_recovery_time_budget','PDF recovery time budget exhausted.');
+  if (await pdfRecoveryMode_()!=='recover') throw pdfStartConflict_('pdf_recovery_disabled','PDF recovery is not enabled.');
+  const r=(await runtimeRef.get()).val();
+  if (!pdfWorkerOwnsLock_(r?.lock,owner)) throw pdfStartConflict_('pdf_recovery_lease_lost','PDF recovery lease lost.');
+}
+
+// Reuse B.2's exact start and scheduling guards. No HTTP authentication bypass:
+// this is a private scheduler-only path, not an exported public request handler.
+async function recoverPdfJobInBackground_(jobId, runtimeRef, runOwner, deadlineMs, inspectOnly) {
+  if (!pdfRecoverySafeKey_(jobId)) return 'invalid_job_id';
+  const jobRef=admin.database().ref(`pdfJobs/${jobId}`);
+  const j=(await jobRef.get()).val();
+  const durable=await pdfDurableContinuationEnabled_();
+  const disposition=classifyPdfDurableRecoveryJob_(j,Date.now(),durable);
+  if (['inactive','worker_busy','scheduled','recovery_cooldown','durable_wait'].includes(disposition)) return disposition;
+  if (!pdfRecoverySafeKey_(j?.ticketId)) return 'invalid_ticket_id';
+  const ticketRef=admin.database().ref(`tickets/${j.ticketId}`);
+  const t=(await ticketRef.get()).val();
+  if (!t || t.pdf?.latestJobId!==jobId) return 'not_current';
+  const scope=pdfRecoveryTicketScope_(t,j,jobId,Date.now());
+  if (!scope) return 'ticket_scope_requires_review';
+  if (!['recover','verify_confirmed','durable_verify'].includes(disposition)) return disposition;
+  if (inspectOnly) return `inspect_${disposition}`;
+  const startOwner=`recovery-${require('crypto').randomBytes(16).toString('hex')}`;
+  let accountLease=null;
+  try {
+    await assertPdfRecoveryRun_(runtimeRef,runOwner,deadlineMs);
+    accountLease=await beginAccountWriteLease_(scope.uid,'msi_pdf_scheduling_recovery');
+    await acquirePdfStartLease_(ticketRef,scope.uid,startOwner);
+    const assertStartCurrent=async expectedJobId=>{
+      await assertPdfRecoveryRun_(runtimeRef,runOwner,deadlineMs);
+      const fresh=await assertPdfStartLease_(ticketRef,scope.uid,startOwner,deadlineMs,expectedJobId,scope.quantity);
+      const current=(await jobRef.get()).val();
+      const nextScope=pdfRecoveryTicketScope_(fresh,current,jobId,Date.now());
+      if (!nextScope || nextScope.uid!==scope.uid || !arraysEqual_(nextScope.guests,scope.guests) ||
+          current.scheduling?.operationId!==j.scheduling?.operationId)
+        throw pdfStartConflict_('pdf_recovery_scope_changed','PDF recovery scope changed.');
+      return fresh;
+    };
+    const result=await continueManagedPdfStart_({jobRef,ticketPdfRef:ticketRef.child('pdf'),ticketId:j.ticketId,
+      jobId,expectedGuests:scope.guests,assertStartCurrent,deadlineMs,assertDispatchAllowed:()=>assertStartCurrent(jobId),
+      durableRenewal:disposition==='durable_verify'?renewUnclaimedPdfContinuation_:null});
+    return result.schedulingReason||result.schedulingState;
+  } finally {
+    // Ownership checks make cleanup safe even after ambiguous acquisition ACKs.
+    if (accountLease) {
+      try { await releasePdfStartLease_(ticketRef,startOwner); } catch(e) { console.warn('[PDF recovery B.3] start lease cleanup unconfirmed',{jobId}); }
+      try { await endAccountWriteLease_(scope.uid,accountLease.leaseId); } catch(e) { console.warn('[PDF recovery B.3] account lease cleanup unconfirmed',{jobId}); }
+    }
+  }
+}
+
+async function runPdfSchedulingRecovery_() {
+  const mode=await pdfRecoveryMode_();
+  if (mode==='disabled') return {mode,inspected:0};
+  const runtimeRef=admin.database().ref('pdfSchedulingRecovery/runtime');
+  const owner=`sweep-${require('crypto').randomBytes(16).toString('hex')}`;
+  const deadlineMs=Date.now()+PDF_RECOVERY_RUN_MS_;
+  const report={mode,inspected:0,outcomes:{}};
+  try {
+    const tx=await guardedPdfWorkerTransaction_(runtimeRef,'recovery_run_lease',r=>{
+      if (Number(r?.lock?.expiresAt||0)>Date.now()) return;
+      return {...(r||{}),lock:{owner,expiresAt:Date.now()+PDF_RECOVERY_LEASE_MS_}};
+    });
+    if (!tx.accepted || !pdfWorkerOwnsLock_(tx.snapshot.val()?.lock,owner)) return {...report,busy:true};
+    const initial=tx.snapshot.val()||{};
+    const cursors={...(initial.cursors||{})};
+    let nextState=Number.isInteger(initial.nextState)&&initial.nextState>=0&&initial.nextState<4?initial.nextState:0;
+    // Up to one bounded page per active state per run; rotate the starting
+    // state, and persist the last processed key. Never scan completed history.
+    for (let page=0;page<PDF_RECOVERY_ACTIVE_STATES_.length;page++) {
+      if (Date.now()+15_000>deadlineMs || await pdfRecoveryMode_()!==mode) break;
+      const state=PDF_RECOVERY_ACTIVE_STATES_[nextState];
+      let q=admin.database().ref('pdfJobs').orderByChild('status');
+      q=pdfRecoverySafeKey_(cursors[state])?q.startAfter(state,cursors[state]):q.startAt(state);
+      const snap=await q.endAt(state).limitToFirst(PDF_RECOVERY_PAGE_SIZE_).get();
+      const keys=[]; snap.forEach(child=>{keys.push(child.key);return false;});
+      let processed=0;
+      for (const jobId of keys) {
+        if (Date.now()+15_000>deadlineMs || await pdfRecoveryMode_()!==mode) break;
+        let outcome;
+        try { outcome=await recoverPdfJobInBackground_(jobId,runtimeRef,owner,deadlineMs,mode==='inspect'); }
+        catch(e) { outcome='recovery_check_failed'; console.warn('[PDF recovery B.3] candidate check failed',{jobId,code:typeof e?.code==='string'?e.code.slice(0,100):Number(e?.code)||0}); }
+        report.inspected++; processed++;
+        report.outcomes[outcome]=(report.outcomes[outcome]||0)+1;
+        console.log('[PDF recovery B.3] candidate',{jobId,outcome,mode});
+        cursors[state]=jobId;
+      }
+      if (processed===keys.length && keys.length<PDF_RECOVERY_PAGE_SIZE_) delete cursors[state];
+      nextState=(nextState+1)%PDF_RECOVERY_ACTIVE_STATES_.length;
+    }
+    // Rotate even when all four pages fit, so the first state changes.
+    if (nextState===(Number.isInteger(initial.nextState)?initial.nextState:0)) nextState=(nextState+1)%4;
+    const saved=await guardedPdfWorkerTransaction_(runtimeRef,'recovery_run_checkpoint',r=>{
+      if (!pdfWorkerOwnsLock_(r?.lock,owner)) return;
+      return {...r,cursors,nextState,lastRunAt:Date.now(),lastReport:report};
+    });
+    if (!saved.accepted) throw new Error('PDF recovery checkpoint ownership lost.');
+    console.log('[PDF recovery B.3] sweep complete',report);
+    return report;
+  } finally {
+    try { await guardedPdfWorkerTransaction_(runtimeRef,'recovery_run_release',r=>{
+      if (r?.lock?.owner!==owner) return;
+      return {...r,lock:{owner:'',expiresAt:0}};
+    }); } catch(e) { console.warn('[PDF recovery B.3] sweep lease cleanup unconfirmed'); }
+  }
+}
+// ================= END MSI PDF Package B.3 =================
+
+// ================= MSI PDF Package D — exceptional zero-artifact recovery =================
+// DEV-only, no public browser route. Cloud Run IAM plus an independent,
+// expiring, single-use approval. Never clear or bypass the customer claim.
+function pdfAdminHash_(s) { return require('crypto').createHash('sha256').update(String(s)).digest('hex'); }
+function pdfAdminCanonical_(v) {
+  if (Array.isArray(v)) return '['+v.map(pdfAdminCanonical_).join(',')+']';
+  if (v && typeof v==='object') return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+pdfAdminCanonical_(v[k])).join(',')+'}';
+  return JSON.stringify(v ?? null);
+}
+function pdfAdminRefuse_(code) { throw pdfStartConflict_(code,'Exceptional PDF recovery requires administration review.'); }
+function pdfAdminEnabled_() {
+  return pdfRecoveryProjectAllowed_() &&
+    process.env.PDF_ADMIN_RECOVERY_ENABLED === 'true';
+}
+function pdfAdminManifest_(raw) {
+  if (!raw || typeof raw!=='object') return [];
+  const keys=Object.keys(raw).sort((a,b)=>Number(a)-Number(b));
+  if (keys.some((k,i)=>k!==String(i) || typeof raw[k]!=='string' || !raw[k].trim())) return [];
+  return keys.map(k=>raw[k].trim());
+}
+function pdfAdminHasArtifactRef_(v) {
+  if (!v || typeof v!=='object') return false;
+  const keys=new Set(['pdfFileId','fileId','ticketFolderId','ticketFolderLink','folderIdUsed','folderLinkUsed',
+    'driveFolderId','driveFolderLink','driveWebViewLink','webViewLink','downloadLink','latestPdfLink','latestWebViewLink',
+    'candidateFolderIds','items','fileNameSamples']);
+  return Object.entries(v).some(([k,x])=> (keys.has(k) && (typeof x==='object' ? x!==null && Object.keys(x).length>0 : Boolean(x))) || pdfAdminHasArtifactRef_(x));
+}
+function pdfAdminTicketFingerprint_(t) {
+  // Includes current purchase, manifest, form, assets, access and prior claim.
+  // Exclude only the transient start lease; unrelated changes fail closed too.
+  const {pdfStartLease,...rest}=t;
+  return pdfAdminHash_(pdfAdminCanonical_(rest));
+}
+function pdfAdminJobFingerprint_(j) { const {lock,...rest}=j; return pdfAdminHash_(pdfAdminCanonical_(rest)); }
+function pdfAdminScope_(r,t,j,original,now,owned=null,expectedClaim=null) {
+  const p=t?.pdf||{}, a=t?.access||{}, st=t?.status||{}, claim=p.zeroArtifactRestartClaim||{};
+  const q=Number(t?.commercial?.pdfQrQuantity||t?.pdfQrQuantity||t?.billableTicketQuantity||0);
+  const guests=pdfAdminManifest_(t?.form?.guestList);
+  const category=String(t?.category||t?.form?.category||'').trim().toLowerCase();
+  if (!t || !j || !original || !pdfRecoverySafeKey_(t.ownerUid) || !isPaidStatus_(a.paymentStatus) ||
+      a.isDeleted===true || a.editLocked!==true || (a.expiresAt!=null && (!Number.isSafeInteger(a.expiresAt)||a.expiresAt<=now)) ||
+      !Number.isSafeInteger(q)||q<1||q>100||guests.length!==q||!['private','corporate'].includes(category)||
+      (!String(t.assets?.invitationUrl||'').trim()&&!String(t.assets?.invitationPath||'').trim())||!String(a.invitationToken||'').trim()||
+      p.latestJobId!==r.failedJobId||p.previousFailedJobId!==r.originalJobId||
+      (expectedClaim ? pdfAdminCanonical_(p.adminRecoveryClaim)!==pdfAdminCanonical_(expectedClaim) : Boolean(p.adminRecoveryClaim))||
+      !claim.claimId||claim.sourceJobId!==r.originalJobId||claim.replacementJobId!==r.failedJobId||
+      p.status!=='error'||p.publicStatus!=='support_required'||!['error','incomplete','failed'].includes(p.jobStatus)||
+      p.requestedCount!==q||p.doneCount!==0||Number(p.driveVerifiedCount||0)!==0||p.artifactsConfirmed===true||
+      Number(p.readyAt||0)!==0||Number(p.nextRunAt||0)!==0||p.canRetry===true||p.repairMissingOnly===true||pdfAdminHasArtifactRef_(p)||
+      st.pdfReady===true||st.pdfReadyEmailSent===true||Number(st.pdfReadyEmailSentAt||0)!==0||
+      !['','idle','not_sent'].includes(String(st.pdfReadyEmail?.state||'').toLowerCase())||
+      p.supportNotification?.state==='sending'||Number(p.supportNotification?.lockedAt||0)>0)
+    pdfAdminRefuse_('admin_recovery_ticket_scope');
+  if (owned ? !pdfWorkerOwnsLock_(t.pdfStartLease,owned.start,now) : Number(t.pdfStartLease?.expiresAt||0)>now)
+    pdfAdminRefuse_('admin_recovery_ticket_busy');
+  for (const [id,job] of [[r.failedJobId,j],[r.originalJobId,original]]) {
+    if (job.ticketId!==r.ticketId||!['error','failed','incomplete'].includes(job.status)||job.mode!=='failed'||
+        !['gasA','gasB'].includes(job.rendererId)||job.requestedCount!==q||!arraysEqual_(pdfAdminManifest_(job.guests),guests)||
+        job.doneCount!==0||!Number.isSafeInteger(job.errorCount)||job.errorCount<0||job.errorCount>q||
+        !Number.isSafeInteger(job.cursor)||job.cursor<0||job.cursor>q||Number(job.nextRunAt||0)!==0||
+        job.repairMissingOnly===true||pdfAdminHasArtifactRef_(job)||
+        (owned ? !pdfWorkerOwnsLock_(job.lock,owned[id],now) : (Number(job.lock?.expiresAt||0)!==0||Boolean(job.lock?.owner))))
+      pdfAdminRefuse_('admin_recovery_job_scope');
+    // Legacy error counts may disagree with rows, but no successful row or
+    // artifact reference is admissible. Preserve every historical record.
+    for (const [k,row] of Object.entries(job.results||{})) {
+      if (row==null) continue;
+      if (!/^(0|[1-9][0-9]*)$/.test(k)||Number(k)>=q||row.status!=='error'||String(row.guestName||'').trim()!==guests[Number(k)])
+        pdfAdminRefuse_('admin_recovery_result_scope');
+    }
+    const times=[job.createdAt,job.updatedAt,job.scheduling?.lastAttemptAt,job.scheduling?.executionStartedAt].filter(x=>x!=null);
+    if (!times.length||times.some(x=>!Number.isSafeInteger(x)||x<0||x>now-900_000)) pdfAdminRefuse_('admin_recovery_quiet_period');
+  }
+  if (j.recoverySourceJobId!==r.originalJobId||j.recoveryType!=='zero_artifacts_verified') pdfAdminRefuse_('admin_recovery_chain_mismatch');
+  if (p.updatedAt!=null&&(!Number.isSafeInteger(p.updatedAt)||p.updatedAt>now-900_000)) pdfAdminRefuse_('admin_recovery_quiet_period');
+  const filenames=guests.map((g,i)=>`${safeFilePart(g,'General_Invitation')}_${r.ticketId}_p${String(i+1).padStart(2,'0')}.pdf`);
+  if (new Set(filenames).size!==q) pdfAdminRefuse_('admin_recovery_filename_scope');
+  return {uid:t.ownerUid,q,guests,filenames,category};
+}
+async function pdfAdminReadState_(r,owned=null,expectedClaim=null) {
+  const refs={ticket:admin.database().ref(`tickets/${r.ticketId}`),failed:admin.database().ref(`pdfJobs/${r.failedJobId}`),original:admin.database().ref(`pdfJobs/${r.originalJobId}`)};
+  const [ts,js,os,registrySnap]=await Promise.all([refs.ticket.get(),refs.failed.get(),refs.original.get(),admin.database().ref('pdfRenderers').get()]);
+  const t=ts.val(),j=js.val(),original=os.val(),registry=registrySnap.val()||{};
+  const scope=pdfAdminScope_(r,t,j,original,Date.now(),owned,expectedClaim);
+  const rootId=String(process.env.PDF_OUTPUT_FOLDER_ID||'').trim();
+  const urls={gasA:String(registry.gasA?.endpointUrl||'').trim(),gasB:String(registry.gasB?.endpointUrl||'').trim()};
+  const selected=registry[r.rendererId]||{};
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(rootId)||urls.gasA===urls.gasB||
+      Object.values(urls).some(u=>!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u))||
+      (selected.enabled!==true && !(selected.enabled===undefined&&selected.enable===true))) pdfAdminRefuse_('admin_recovery_renderer_scope');
+  const ticketHash=pdfAdminTicketFingerprint_(t);
+  // The new in-flight claim is explicitly verified by scope. Exclude only
+  // that exact claim when comparing the original approved fingerprint.
+  const approvedTicket=expectedClaim?{...t,pdf:{...t.pdf}}:t;
+  if(expectedClaim) delete approvedTicket.pdf.adminRecoveryClaim;
+  const approvedTicketHash=pdfAdminTicketFingerprint_(approvedTicket);
+  const fingerprint=pdfAdminHash_(pdfAdminCanonical_({project:firebaseProjectId,ticketId:r.ticketId,failedJobId:r.failedJobId,originalJobId:r.originalJobId,
+    rendererId:r.rendererId,ticketHash:approvedTicketHash,failedHash:pdfAdminJobFingerprint_(j),originalHash:pdfAdminJobFingerprint_(original),rootId,urls}));
+  return {refs,t,j,original,scope,rootId,urls,ticketHash,fingerprint};
+}
+function pdfAdminQueryLiteral_(v) { return "'"+String(v).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'"; }
+async function pdfAdminDriveZero_(r,state,deadline) {
+  const drive=await getDriveClientForPdf_();
+  const root=(await drive.files.get({fileId:state.rootId,fields:'id,mimeType,trashed,capabilities(canListChildren)',supportsAllDrives:true},{timeout:10000,retry:false})).data;
+  if (root?.id!==state.rootId||root.mimeType!=='application/vnd.google-apps.folder'||root.trashed===true||root.capabilities?.canListChildren!==true)
+    pdfAdminRefuse_('admin_recovery_drive_root');
+  const qlit=pdfAdminQueryLiteral_;
+  const queries=[`trashed = false and ${qlit(state.rootId)} in parents and name = ${qlit(r.ticketId)}`,
+    `trashed = false and (name = ${qlit(r.ticketId)} or name contains ${qlit('TMP_OVERLAY_'+r.ticketId+'_')})`];
+  for(let i=0;i<state.scope.filenames.length;i+=10) queries.push('trashed = false and ('+state.scope.filenames.slice(i,i+10).map(n=>'name = '+qlit(n)).join(' or ')+')');
+  for(const q of queries) {
+    let pageToken; const seen=new Set();
+    for(let page=0;;page++) {
+      if(page>=10||Date.now()+10000>deadline) pdfAdminRefuse_('admin_recovery_drive_budget');
+      const d=(await drive.files.list({q,corpora:'user',pageSize:1,pageToken,fields:'nextPageToken,incompleteSearch,files(id)',supportsAllDrives:true,includeItemsFromAllDrives:true},{timeout:10000,retry:false})).data;
+      if(!d||d.incompleteSearch===true||!Array.isArray(d.files)) pdfAdminRefuse_('admin_recovery_drive_uncertain');
+      if(d.files.length) pdfAdminRefuse_('admin_recovery_artifact_found');
+      pageToken=d.nextPageToken;
+      if(!pageToken) break;
+      if(seen.has(pageToken)) pdfAdminRefuse_('admin_recovery_drive_uncertain');
+      seen.add(pageToken);
+    }
+  }
+}
+async function pdfAdminRendererZero_(r,state,rid) {
+  const secret=String(MSI_PDF_SECRET.value()||'');
+  if(!secret) pdfAdminRefuse_('admin_recovery_renderer_secret');
+  let d;
+  try {
+    const response=await fetch(state.urls[rid],{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({operation:'inspect_zero_artifact_root_v1',secret,expectedRendererId:rid,ticketId:r.ticketId,
+        category:state.scope.category,outputFolderId:state.rootId,expectedFileNames:state.scope.filenames,requireWritable:rid===r.rendererId}),
+      signal:AbortSignal.timeout(90_000)});
+    if(!response.ok) throw new Error('http');
+    d=await response.json();
+  } catch(_) { pdfAdminRefuse_('admin_recovery_renderer_inventory_uncertain'); }
+  if(d?.ok!==true||d.gasVersion!=='v2-2026-12-04-c2-offline-v1'||d.instance!==rid||d.operation!=='inspect_zero_artifact_root_v1'||
+      d.ticketId!==r.ticketId||d.category!==state.scope.category||d.expectedFileCount!==state.scope.q||d.rootVerified!==true||d.zeroArtifacts!==true)
+    pdfAdminRefuse_('admin_recovery_renderer_inventory_not_zero');
+}
+async function pdfAdminProveZero_(r,state,deadline) {
+  // All three identities must independently return a complete zero inventory.
+  await Promise.all([pdfAdminDriveZero_(r,state,deadline),pdfAdminRendererZero_(r,state,'gasA'),pdfAdminRendererZero_(r,state,'gasB')]);
+  if(Date.now()+2000>deadline) pdfAdminRefuse_('admin_recovery_time_budget');
+}
+function pdfAdminApprovalValid_(a,r,fingerprint,now) {
+  if(!a||a.state!=='approved'||a.projectId!==firebaseProjectId||a.ticketId!==r.ticketId||a.failedJobId!==r.failedJobId||
+      a.originalJobId!==r.originalJobId||a.rendererId!==r.rendererId||a.fingerprint!==fingerprint||
+      !Number.isSafeInteger(a.approvedAt)||!Number.isSafeInteger(a.expiresAt)||a.approvedAt>now||a.expiresAt<=now||a.expiresAt>a.approvedAt+900_000||
+      typeof a.approvedBy!=='string'||!a.approvedBy.trim()||a.approvedBy.length>200||typeof a.reason!=='string'||!a.reason.trim()||a.reason.length>500||
+      !/^[0-9a-f]{64}$/.test(a.tokenSha256||'')||!/^([0-9a-f]{64})$/.test(r.approvalToken||'')) return false;
+  return require('crypto').timingSafeEqual(Buffer.from(a.tokenSha256,'hex'),Buffer.from(pdfAdminHash_(r.approvalToken),'hex'));
+}
+async function pdfAdminRecoverZero_(r,deadline) {
+  if(!pdfAdminEnabled_()) pdfAdminRefuse_('admin_recovery_disabled');
+  const initial=await pdfAdminReadState_(r);
+  if(r.action==='inspect') {
+    await pdfAdminProveZero_(r,initial,deadline);
+    const fresh=await pdfAdminReadState_(r);
+    if(fresh.fingerprint!==initial.fingerprint) pdfAdminRefuse_('admin_recovery_state_changed');
+    return {ok:true,mode:'inspect',eligible:true,artifactState:'zero_verified_in_configured_scope',requestedCount:initial.scope.q,
+      ticketId:r.ticketId,failedJobId:r.failedJobId,originalJobId:r.originalJobId,rendererId:r.rendererId,fingerprint:initial.fingerprint,verifiedAt:Date.now()};
+  }
+  const approvalRef=admin.database().ref(`pdfAdminRecoveryApprovals/${r.approvalId}`);
+  const approval=(await approvalRef.get()).val();
+  if(!pdfAdminApprovalValid_(approval,r,initial.fingerprint,Date.now())) pdfAdminRefuse_('admin_recovery_approval_invalid');
+  const owned={start:`admin-start-${require('crypto').randomBytes(16).toString('hex')}`};
+  for(const id of [r.failedJobId,r.originalJobId]) owned[id]=`admin-job-${require('crypto').randomBytes(16).toString('hex')}`;
+  let lease;
+  try {
+    lease=await beginAccountWriteLease_(initial.scope.uid,'msi_pdf_admin_recovery',360_000);
+    await acquirePdfStartLease_(initial.refs.ticket,initial.scope.uid,owned.start,360_000);
+    for(const [id,ref] of [[r.failedJobId,initial.refs.failed],[r.originalJobId,initial.refs.original]])
+      if(!await acquirePdfSchedulingJobLock_(ref,r.ticketId,owned[id],true)) pdfAdminRefuse_('admin_recovery_job_busy');
+    const state=await pdfAdminReadState_(r,owned);
+    if(state.fingerprint!==initial.fingerprint) pdfAdminRefuse_('admin_recovery_state_changed');
+    await pdfAdminProveZero_(r,state,deadline);
+    const fresh=await pdfAdminReadState_(r,owned);
+    if(fresh.fingerprint!==state.fingerprint||!pdfAdminEnabled_()) pdfAdminRefuse_('admin_recovery_state_changed');
+    const quota=await peekRendererQuota_(r.rendererId);
+    if(!quota||quota.enabled===false||!Number.isFinite(quota.softCap)||!Number.isFinite(quota.used)||quota.used<0||quota.softCap<0) pdfAdminRefuse_('admin_recovery_quota_scope');
+    const now=Date.now();
+    if(now+30_000>deadline) pdfAdminRefuse_('admin_recovery_time_budget');
+    const newJobId=`J-${now}-${require('crypto').randomBytes(8).toString('hex')}`;
+    const immediateLimit=Math.min(10,state.scope.q,Math.max(0,Math.floor(quota.softCap-quota.used)));
+    const waiting=immediateLimit===0;
+    const nextRunAt=waiting?Math.max(Number(quota.nextResetAt||0),now+3600_000):0;
+    if(!Number.isSafeInteger(nextRunAt)) pdfAdminRefuse_('admin_recovery_quota_scope');
+    const nextStatus=waiting?'quota_wait':'queued';
+    const firstIntent=makePdfSchedulingIntent_(newJobId,0,r.rendererId,waiting?nextRunAt:now);
+    const finalState=await pdfAdminReadState_(r,owned);
+    if(finalState.fingerprint!==state.fingerprint||!pdfAdminEnabled_()) pdfAdminRefuse_('admin_recovery_state_changed');
+    // A one-use approval is consumed BEFORE any replacement job is created.
+    // A lost ACK leaves a claimed record for review, never a second restart.
+    const claimed=await guardedPdfWorkerTransaction_(approvalRef,'admin_recovery_claim',cur=>{
+      if(!pdfAdminApprovalValid_(cur,r,state.fingerprint,Date.now())||pdfAdminCanonical_(cur)!==pdfAdminCanonical_(approval)) return;
+      const {tokenSha256,...audit}=cur;
+      return {...audit,state:'claimed',claimedAt:Date.now(),replacementJobId:newJobId,verifiedAt:now,previousPdf:state.t.pdf};
+    });
+    if(!claimed.accepted||claimed.snapshot.val()?.replacementJobId!==newJobId) pdfAdminRefuse_('admin_recovery_approval_consumed');
+    // A durable per-ticket claim is required before creating ANY job. Even
+    // a different approval cannot authorize another replacement after an
+    // ambiguous job write or publication. Preserve the old failure state.
+    const adminClaim={state:'claimed',approvalId:r.approvalId,sourceJobId:r.failedJobId,originalJobId:r.originalJobId,
+      replacementJobId:newJobId,verifiedAt:now,fingerprint:state.fingerprint};
+    const ticketClaim=await guardedPdfWorkerTransaction_(state.refs.ticket,'admin_recovery_ticket_claim',cur=>{
+      if(!cur||!pdfWorkerOwnsLock_(cur.pdfStartLease,owned.start)||pdfAdminTicketFingerprint_(cur)!==state.ticketHash||
+         !pdfAdminEnabled_()||approval.expiresAt<=Date.now()||Date.now()+2000>deadline) return;
+      return {...cur,pdf:{...cur.pdf,adminRecoveryClaim:adminClaim}};
+    });
+    if(!ticketClaim.accepted||pdfAdminCanonical_(ticketClaim.snapshot.val()?.pdf?.adminRecoveryClaim)!==pdfAdminCanonical_(adminClaim))
+      pdfAdminRefuse_('admin_recovery_ticket_claim_review');
+    const claimedTicketHash=pdfAdminTicketFingerprint_(ticketClaim.snapshot.val());
+    const jobRef=admin.database().ref(`pdfJobs/${newJobId}`);
+    const payload={ticketId:r.ticketId,rendererId:r.rendererId,status:nextStatus,mode:waiting?'quota_wait':'immediate',
+      immediateLimit,chunkSize:4,deferDelaySeconds:900,nextRunAt,createdAt:now,updatedAt:now,requestedCount:state.scope.q,
+      guests:state.scope.guests,doneCount:0,errorCount:0,cursor:0,lock:{owner:'',expiresAt:0},scheduling:firstIntent,
+      recoveryType:'admin_zero_artifact_verified',recoverySourceJobId:r.failedJobId,recoveryOriginalJobId:r.originalJobId,
+      recoveryApprovalId:r.approvalId,recoveryRendererEndpointFingerprint:pdfAdminHash_(state.urls[r.rendererId]),recoveryOutputRootFingerprint:pdfAdminHash_(state.rootId)};
+    const created=await guardedPdfWorkerTransaction_(jobRef,'admin_recovery_job_create',cur=>cur==null?payload:undefined);
+    if(!created.accepted||created.snapshot.val()?.recoveryApprovalId!==r.approvalId) pdfAdminRefuse_('admin_recovery_job_conflict');
+    const beforePublish=await pdfAdminReadState_(r,owned,adminClaim);
+    const claimedFresh=(await approvalRef.get()).val();
+    if(beforePublish.fingerprint!==state.fingerprint||beforePublish.ticketHash!==claimedTicketHash||!pdfAdminEnabled_()||claimedFresh?.state!=='claimed'||claimedFresh.replacementJobId!==newJobId||
+        claimedFresh.expiresAt<=Date.now()||Date.now()+2000>deadline) pdfAdminRefuse_('admin_recovery_publish_review');
+    // Preserve the historical zeroArtifactRestartClaim and previousFailedJobId.
+    // Do not touch payment or the ready-email idempotency state.
+    const published=await guardedPdfWorkerTransaction_(state.refs.ticket,'admin_recovery_publish',cur=>{
+      if(!cur||!pdfWorkerOwnsLock_(cur.pdfStartLease,owned.start)||pdfAdminTicketFingerprint_(cur)!==claimedTicketHash||!pdfAdminEnabled_()||approval.expiresAt<=Date.now()||Date.now()+2000>deadline) return;
+      const p=cur.pdf;
+      return {...cur,pdf:{...p,latestJobId:newJobId,rendererId:r.rendererId,status:nextStatus,jobStatus:nextStatus,publicStatus:nextStatus,
+        requestedCount:state.scope.q,doneCount:0,errorCount:0,driveExpectedCount:state.scope.q,driveVerifiedCount:0,driveReconciled:false,
+        missingPdfCount:state.scope.q,artifactsConfirmed:false,nextRunAt,canRetry:false,updatedAt:Date.now(),lastAdminRecoveryAt:now,
+        publicError:null,supportCode:null,supportContact:null,supportRequestedAt:null,supportNotification:null,lastError:null,
+        adminRecoveryClaim:{...adminClaim,state:'published',publishedAt:Date.now()}}};
+    });
+    if(!published.accepted||published.snapshot.val()?.pdf?.latestJobId!==newJobId) pdfAdminRefuse_('admin_recovery_publish_review');
+    const recorded=await guardedPdfWorkerTransaction_(approvalRef,'admin_recovery_published',cur=>cur?.state==='claimed'&&cur.replacementJobId===newJobId?{...cur,state:'published',publishedAt:Date.now()}:undefined);
+    if(!recorded.accepted) pdfAdminRefuse_('admin_recovery_audit_review');
+    const assertStartCurrent=async id=>{
+      const t=await assertPdfStartLease_(state.refs.ticket,state.scope.uid,owned.start,deadline,id,state.scope.q);
+      if(t.pdf?.adminRecoveryClaim?.approvalId!==r.approvalId||t.access?.editLocked!==true||
+         (t.access?.expiresAt!=null&&t.access.expiresAt<=Date.now())||!arraysEqual_(pdfAdminManifest_(t.form?.guestList),state.scope.guests)) pdfAdminRefuse_('admin_recovery_state_changed');
+      return t;
+    };
+    const assertDispatchAllowed=async()=>{
+      if(!pdfAdminEnabled_()) pdfAdminRefuse_('admin_recovery_disabled');
+      const a=(await approvalRef.get()).val();
+      if(a?.state!=='published'||a.replacementJobId!==newJobId) pdfAdminRefuse_('admin_recovery_audit_review');
+      await assertStartCurrent(newJobId);
+    };
+    const scheduling=await continueManagedPdfStart_({jobRef,ticketPdfRef:state.refs.ticket.child('pdf'),ticketId:r.ticketId,jobId:newJobId,
+      expectedGuests:state.scope.guests,assertStartCurrent,deadlineMs:deadline,assertDispatchAllowed});
+    // Historical records remain immutable except ownership-checked leases.
+    console.log('[PDF admin D] replacement published',{ticketId:r.ticketId,failedJobId:r.failedJobId,newJobId,approvalId:r.approvalId,schedulingState:scheduling.schedulingState});
+    return {ok:true,mode:'execute',published:true,jobId:newJobId,requestedCount:state.scope.q,...scheduling};
+  } finally {
+    for(const [id,ref] of [[r.failedJobId,initial.refs.failed],[r.originalJobId,initial.refs.original]]) {
+      try{await releasePdfWorkerLock_(ref,owned[id]);}catch(_){console.warn('[PDF admin D] historical lock cleanup not confirmed',{id});}
+    }
+    try{await releasePdfStartLease_(initial.refs.ticket,owned.start);}catch(_){console.warn('[PDF admin D] start lease cleanup not confirmed');}
+    if(lease?.leaseId)try{await endAccountWriteLease_(initial.scope.uid,lease.leaseId);}catch(_){console.warn('[PDF admin D] lifecycle lease cleanup not confirmed');}
+  }
+}
+exports.adminRecoverPdfZeroArtifactsV2=onRequestV2({region:'europe-west1',invoker:'private',secrets:[MSI_PDF_SECRET],timeoutSeconds:300,memory:'512MiB',maxInstances:1,concurrency:1},async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(req.method!=='POST') return res.status(405).json({ok:false,code:'method_not_allowed'});
+  if(!pdfAdminEnabled_()) return res.status(403).json({ok:false,code:'admin_recovery_disabled'});
+  const r=req.body;
+  if(!r||!['inspect','execute'].includes(r.action)||typeof r.ticketId!=='string'||typeof r.failedJobId!=='string'||typeof r.originalJobId!=='string'||!/^T-[0-9]{10,20}$/.test(r.ticketId)||
+      !/^J-[0-9]+-[A-Za-z0-9]+$/.test(r.failedJobId||'')||!/^J-[0-9]+-[A-Za-z0-9]+$/.test(r.originalJobId||'')||
+      r.failedJobId===r.originalJobId||!['gasA','gasB'].includes(r.rendererId)||
+      (r.action==='execute'&&(typeof r.approvalId!=='string'||typeof r.approvalToken!=='string'||!/^[0-9a-f]{32}$/.test(r.approvalId)||!/^([0-9a-f]{64})$/.test(r.approvalToken))))
+    return res.status(400).json({ok:false,code:'invalid_admin_recovery_request'});
+  try {return res.json(await pdfAdminRecoverZero_(r,Date.now()+270_000));}
+  catch(e){const code=typeof e?.code==='string'&&/^[a-zA-Z0-9_\/-]{1,100}$/.test(e.code)?e.code:'admin_recovery_review_required';
+    console.warn('[PDF admin D] stopped',{ticketId:r.ticketId,failedJobId:r.failedJobId,code});
+    return res.status(Number(e?.statusCode)===409?409:500).json({ok:false,code});}
+});
+// ================= END MSI PDF Package D =================
+
 exports.runPdfJobChunkV2 = onRequestV2(
-  { region: "europe-west1", secrets: [MSI_PDF_SECRET], timeoutSeconds: 540 },
+  {
+    region: "europe-west1", secrets: [MSI_PDF_SECRET], timeoutSeconds: 540,
+    memory: "1GiB", cpu: 1, concurrency: 1, maxInstances: 2,
+  },
   async (req, res) => {
     if (applyCors_(req, res)) return;
     // Robust body parsing (Cloud Tasks can deliver bytes that become a string)
@@ -35954,37 +35862,83 @@ exports.runPdfJobChunkV2 = onRequestV2(
       try { body = JSON.parse(body); } catch { body = {}; }
     }
 
-    const { jobId, cursor: cursorOverride, rendererId: rendererOverride } = body;
+    const { jobId, cursor: cursorOverride, rendererId: rendererOverride, operationId: taskOperationId } = body;
+    const schedulingDeadlineMs = Date.now() + 500_000;
     if (!jobId) return res.status(400).json({ error: "jobId required" });
 
-    const jobRef = admin.database().ref(`pdfJobs/${jobId}`);
-    const jobSnap = await jobRef.get();
-    if (!jobSnap.exists()) return res.status(404).json({ error: "Job not found" });
+    // Capacity diagnostics are enabled by default in DEV, disabled in PROD.
+    // Opt out in DEV with PDF_WORKER_MEMORY_DIAGNOSTICS=false; opt in elsewhere
+    // explicitly. Never log image contents, payloads, guest names or credentials.
+    const memoryDiagnostics = process.env.PDF_WORKER_MEMORY_DIAGNOSTICS === "true" ||
+      (firebaseProjectId === "myspecialinvitation-dev" && process.env.PDF_WORKER_MEMORY_DIAGNOSTICS !== "false");
+    const logCapacity = (phase, index = null, assetBase64Chars = null) => {
+      if (!memoryDiagnostics || typeof process.memoryUsage !== "function") return;
+      try {
+        const m = process.memoryUsage();
+        const mib = n => Number.isFinite(n) ? Math.round(n / 1048576 * 10) / 10 : null;
+        console.log("[PDF capacity E.1]", {
+          phase, jobId, cursor: Number.isSafeInteger(cursorOverride) ? cursorOverride : null,
+          index, assetBase64Chars, revision: process.env.K_REVISION || null,
+          rssMiB: mib(m.rss), heapUsedMiB: mib(m.heapUsed), heapTotalMiB: mib(m.heapTotal),
+          externalMiB: mib(m.external), arrayBuffersMiB: mib(m.arrayBuffers),
+        });
+      } catch (_) { /* Diagnostics cannot interrupt order processing. */ }
+    };
+    logCapacity("entry");
 
-    const job = jobSnap.val() || {};
-    const now = Date.now();
+    const jobRef = admin.database().ref(`pdfJobs/${jobId}`);
+    // Identity only, not a second copy of the complete and growing job.
+    // Retain the original 404/400 distinction for a missing/malformed record.
+    const identitySnap = await jobRef.child("ticketId").get();
+    const ticketId = String(identitySnap.val() || "").trim();
+    if (!ticketId) {
+      const missingJobSnap = await jobRef.get();
+      if (!missingJobSnap.exists()) return res.status(404).json({ error: "Job not found" });
+      return res.status(400).json({ error: "Job missing ticketId" });
+    }
+    let job = null; // Only the authoritative post-lock read populates this.
     const LEASE_MS = 10 * 60 * 1000;
 
-    const ticketId = String(job.ticketId || "").trim();
-    if (!ticketId) return res.status(400).json({ error: "Job missing ticketId" });
-
-    // Pin renderer on job; allow override only if missing
-    let rendererId = String(job.rendererId || rendererOverride || "gasA").trim() || "gasA";
+    // Before the lock this is a hint only; the stored renderer wins after it.
+    let rendererId = String(rendererOverride || "gasA").trim() || "gasA";
     const ticketPdfRef = ticketId ? admin.database().ref(`tickets/${ticketId}/pdf`) : null;
 
     let accountWriteUid = null;
     let accountWriteLease = null;
     let jobLockAcquired = false;
+    let executionAuthorized = false;
+    // Once a successor checkpoint is attempted, never terminalize an otherwise
+    // healthy job or replay rendering because a scheduling write/RPC failed.
+    let successorCheckpointAttempted = false;
+    let successorIntent = null;
+    const checkpointSuccessor = async (patch, expectedCursor, scheduledFor) => {
+      successorCheckpointAttempted = true;
+      await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+      await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+      const checkpoint = await commitPdfSuccessor_(jobRef, lockOwner, patch, expectedCursor, jobId, rendererId, scheduledFor);
+      successorIntent = checkpoint.scheduling;
+      return checkpoint;
+    };
+    const dispatchSuccessor = async () => {
+      const scheduling = await dispatchPdfSchedulingIntent_({jobRef, ticketPdfRef, jobId,
+        owner: lockOwner, intent: successorIntent, deadlineMs: schedulingDeadlineMs});
+      if (scheduling.state === 'confirmed') return true;
+      res.status(200).json({ok:false, paused:'scheduling_review', code:'pdf_schedule_review_required',
+        jobId, cursor:scheduling.cursor, operationId:scheduling.operationId, schedulingState:scheduling.state});
+      return false;
+    };
+    const lockOwner = `exec-${require("crypto").randomBytes(16).toString("hex")}`;
 
     try {
       // Resolve the account owner using a READ only.
       // No PDF/job mutation may occur before the lifecycle lease is acquired.
-      const lifecycleTicketSnap =
-        await admin.database().ref(`tickets/${ticketId}`).get();
+      const lifecycleTicketRef = admin.database().ref(`tickets/${ticketId}`);
+      const lifecycleOwnerSnap = await lifecycleTicketRef.child("ownerUid").get();
+      accountWriteUid = String(lifecycleOwnerSnap.val() || "").trim();
 
-      // A queued task may wake after account deletion has already removed
-      // the ticket. Stop cleanly and do not mutate the orphaned PDF job.
-      if (!lifecycleTicketSnap.exists()) {
+      // Only a missing owner needs the full-ticket fallback to distinguish
+      // deletion from a malformed ticket. No write can precede the lease.
+      if (!accountWriteUid && !(await lifecycleTicketRef.get()).exists()) {
         console.log(
           "[runPdfJobChunkV2] stopped: ticket missing",
           {
@@ -36000,14 +35954,6 @@ exports.runPdfJobChunkV2 = onRequestV2(
           ticketId,
         });
       }
-
-      const lifecycleTicket =
-        lifecycleTicketSnap.val() || {};
-
-      accountWriteUid =
-        String(
-          lifecycleTicket.ownerUid || ""
-        ).trim();
 
       // Without an owner UID we cannot safely associate this background
       // mutation with an account lifecycle record.
@@ -36090,12 +36036,12 @@ exports.runPdfJobChunkV2 = onRequestV2(
         });
       }
 
-      // Existing per-PDF-job lock remains unchanged, but it is now acquired
-      // only AFTER the account lifecycle lease.
+      logCapacity("after_account_lease");
+      // Acquire the per-job lock only AFTER the account lifecycle lease.
+      // A unique owner token prevents late renewal/release of a new lock.
       const lockOk =
-        await jobRef
-          .child("lock")
-          .transaction((lock) => {
+        await guardedPdfWorkerTransaction_(jobRef.child("lock"), "acquire_lock", (lock) => {
+            const now = Date.now();
             const cur =
               lock ||
               {
@@ -36111,13 +36057,13 @@ exports.runPdfJobChunkV2 = onRequestV2(
             }
 
             return {
-              owner: `exec-${now}`,
+              owner: lockOwner,
               expiresAt:
                 now + LEASE_MS,
             };
           });
 
-      if (!lockOk.committed) {
+      if (!lockOk.accepted || lockOk.snapshot.val()?.owner !== lockOwner) {
         res.set("Retry-After", "5");
 
         return res.status(429).json({
@@ -36128,42 +36074,126 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
       jobLockAcquired = true;
 
-      await refreshRendererCache_(false);
+      // Refresh only after acquiring the lock: cursor, status, results,
+      // counts and renderer must come from the authoritative current record.
+      const freshJobSnap = await jobRef.get();
+      if (!freshJobSnap.exists()) {
+        return res.status(200).json({ ok: true, stopped: "job_missing", jobId });
+      }
+      job = freshJobSnap.val() || {};
+      if (String(job.ticketId || "").trim() !== ticketId ||
+          !pdfWorkerOwnsLock_(job.lock, lockOwner)) {
+        throw pdfWorkerControlError_("pdf_worker_checkpoint_conflict", "PDF job identity or lock changed.");
+      }
+      rendererId = String(job.rendererId || rendererOverride || "gasA").trim() || "gasA";
+      logCapacity("after_job_read");
 
-      // Pin renderer once if missing
-      if (!job.rendererId) await jobRef.update({ rendererId });
+      // ---- CURRENT-JOB AND TERMINAL-STATE GATE ----
+      // Missing/failed reads are retriable BEFORE any rendering is authorized.
+      // Preserve historical terminal job records; never rewrite them just
+      // because an obsolete task woke up.
+      const currentPdfSnap = await ticketPdfRef.get();
+      const currentPdf = currentPdfSnap.val() || {};
+      const latestJobId = String(currentPdf.latestJobId || "").trim();
+      if (!latestJobId) {
+        throw pdfWorkerControlError_("pdf_worker_current_job_unavailable", "Ticket current PDF job is missing.");
+      }
+      if (latestJobId !== String(jobId)) {
+        console.log("[PDF worker A] obsolete task stopped", { jobId, ticketId, latestJobId });
+        return res.status(200).json({ ok: true, stopped: "superseded", jobId, latestJobId });
+      }
 
-      // ---- CURRENT-JOB GUARD (supersede old jobs) ----
-      // Only the ticket's latestJobId may continue.
-      if (ticketPdfRef) {
-        try {
-          const latestSnap = await ticketPdfRef.child("latestJobId").get();
-          const latestJobId = String(latestSnap.val() || "").trim();
-
-          if (latestJobId && latestJobId !== String(jobId)) {
-            await jobRef.update({
-              status: "superseded",
-              supersededAt: Date.now(),
-              supersededBy: latestJobId,
-            });
-
-            return res.status(200).json({
-              ok: true,
-              stopped: "superseded",
-              jobId,
-              latestJobId,
-            });
-          }
-        } catch (e) {
-          console.log("[CURRENT-JOB GUARD] warning:", String(e?.message || e));
-        }
+      const jobStatus = String(job.status || "").trim().toLowerCase();
+      const jobMode = String(job.mode || "").trim().toLowerCase();
+      const pdfStatus = String(currentPdf.status || "").trim().toLowerCase();
+      const pdfPublicStatus = String(currentPdf.publicStatus || "").trim().toLowerCase();
+      const pdfJobStatus = String(currentPdf.jobStatus || "").trim().toLowerCase();
+      if (!["queued", "running", "deferred", "quota_wait"].includes(jobStatus) ||
+          jobMode === "failed" ||
+          ["error", "ready"].includes(pdfStatus) ||
+          ["support_required", "ready"].includes(pdfPublicStatus) ||
+          ["error", "incomplete", "failed", "done", "superseded"].includes(pdfJobStatus)) {
+        console.log("[PDF worker A] non-executable job stopped", { jobId, ticketId, jobStatus, jobMode, pdfStatus });
+        return res.status(200).json({ ok: true, stopped: "non_executable_job", jobId, jobStatus });
       }
 
       const guests = normalizeGuests_(job.guests);
+      executionAuthorized = true;
+      const cursor = job.cursor;
+      if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > guests.length || guests.length === 0) {
+        throw new Error("Invalid persisted PDF guest manifest or cursor.");
+      }
 
-      const cursor = Number.isFinite(Number(cursorOverride))
-        ? Number(cursorOverride)
-        : Number(job.cursor || 0);
+      // A task cursor is only a wake-up/checkpoint hint, never permission to
+      // rewind or skip work. Every current enqueue helper supplies a number.
+      if (!Number.isSafeInteger(cursorOverride) || cursorOverride < 0 || cursorOverride !== cursor) {
+        const reason = !Number.isSafeInteger(cursorOverride) || cursorOverride < 0
+          ? "invalid_task_cursor"
+          : (cursorOverride < cursor ? "stale_cursor" : "future_cursor");
+        console.warn("[PDF worker A] task cursor rejected", { jobId, ticketId, reason, taskCursor: cursorOverride, cursor });
+        return res.status(200).json({ ok: true, stopped: reason, jobId, cursor });
+      }
+
+      // B.1: managed successors must carry the current operation identity.
+      // Already queued legacy tasks remain compatible. B.2 creates managed
+      // initial/start/repair operations; B.3 handles stranded legacy jobs.
+      const incomingIntent = job.scheduling || null;
+      if (incomingIntent || taskOperationId !== undefined) {
+        if (!incomingIntent || incomingIntent.schemaVersion !== 1 || typeof taskOperationId !== 'string' ||
+            !/^[0-9a-f]{32}$/.test(taskOperationId) ||
+            taskOperationId !== incomingIntent.operationId || incomingIntent.cursor !== cursor ||
+            incomingIntent.rendererId !== rendererId || rendererOverride !== rendererId ||
+            !['pending','uncertain','confirmed','review_required','executing'].includes(incomingIntent.state)) {
+          return res.status(200).json({ok:true, stopped:'stale_scheduling_operation', jobId, cursor});
+        }
+        if (incomingIntent.state === 'pending' || !Number.isSafeInteger(incomingIntent.attemptCount) || incomingIntent.attemptCount < 1) {
+          return res.status(200).json({ok:false, stopped:'scheduling_not_dispatched', jobId, cursor});
+        }
+        if (incomingIntent.state === 'executing') {
+          // A prior attempt may have performed a GAS/Drive side effect. Do not
+          // replay it merely because the execution lock expired. B.2/B.3 must
+          // reconcile the execution before allowing controlled recovery.
+          console.error('[PDF scheduling B.1] execution outcome requires review', {jobId, cursor, operationId:taskOperationId});
+          return res.status(200).json({ok:false, code:'pdf_schedule_execution_review_required', jobId, cursor});
+        }
+        if (incomingIntent.state === 'review_required' && incomingIntent.outcomeUncertain !== true) {
+          return res.status(200).json({ok:false, stopped:'scheduling_review_required', jobId, cursor});
+        }
+        // Do not execute early even when a task was delivered unexpectedly.
+        if (Date.now() < Number(incomingIntent.scheduledFor || 0) &&
+            !(['quota_wait','deferred'].includes(jobMode) && Number(job.nextRunAt || 0) > Date.now())) {
+          res.set('Retry-After', '5');
+          return res.status(503).json({ok:false, retry:'scheduling_not_due', jobId, cursor});
+        }
+      }
+      const claimIncomingExecution = async () => {
+        if (!incomingIntent) return;
+        await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+        await patchPdfSchedulingIntent_(jobRef, lockOwner, incomingIntent, cur => {
+          if (!['uncertain','confirmed','review_required'].includes(cur.state) ||
+              (cur.state === 'review_required' && cur.outcomeUncertain !== true)) return;
+          return {...cur, state:'executing', executionStartedAt:Date.now(), executionOwner:lockOwner};
+        });
+      };
+
+      // Preserve independently verified missing-only recovery scope.
+      let repairIndexes = null;
+      if (job.repairMissingOnly === true) {
+        const raw = job.repairMissingIndexes;
+        const indexes = Array.isArray(raw) ? raw : Object.values(raw || {});
+        if (!indexes.length || indexes.some(i => !Number.isSafeInteger(i) || i < 0 || i >= guests.length) ||
+            new Set(indexes).size !== indexes.length) {
+          throw new Error("Missing-only PDF repair manifest is invalid.");
+        }
+        repairIndexes = new Set(indexes);
+      }
+
+      console.log("[PDF worker A.1] execution authorized", { jobId, ticketId, cursor, rendererId });
+      await refreshRendererCache_(false);
+      // Only an authorized, current worker may fill an absent renderer pin.
+      if (!job.rendererId) await jobRef.update({ rendererId });
+
+      const now = Date.now();
 
       const chunkSize = Number(job.chunkSize || 4);
 
@@ -36173,17 +36203,18 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
       let mode = String(job.mode || "immediate"); // "immediate" | "deferred" | "quota_wait"
 
-      // ---- quota_wait guard ----
-      if (mode === "quota_wait") {
+      // ---- scheduled wait guard (quota_wait and deferred) ----
+      if (mode === "quota_wait" || mode === "deferred") {
         const nextRunAt = Number(job.nextRunAt || 0);
 
         // If invoked early, re-schedule for nextRunAt and exit
         if (nextRunAt && now < nextRunAt) {
           const delaySec = Math.max(5, Math.ceil((nextRunAt - now) / 1000));
+          await checkpointSuccessor({}, cursor, now + delaySec * 1000);
 
           if (ticketPdfRef) {
-            await ticketPdfRef.update({
-              status: "quota_wait",
+            await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
+              status: mode,
               nextRunAt,
               latestJobId: jobId,
               rendererId,
@@ -36191,10 +36222,13 @@ exports.runPdfJobChunkV2 = onRequestV2(
             });
           }
 
-          await enqueueRunPdfChunk(jobId, cursor, delaySec, rendererId);
-          return res.status(200).json({ ok: true, paused: "quota_wait", cursor, nextRunAt, delaySec, rendererId });
+          if (!await dispatchSuccessor()) return;
+          return res.status(200).json({ ok: true, paused: mode, cursor, nextRunAt, delaySec, rendererId });
         }
+      }
 
+      if (mode === "quota_wait") {
+        const nextRunAt = Number(job.nextRunAt || 0);
         // Past nextRunAt → resume into the correct mode for the cursor
         const resumeMode = cursor >= immediateLimit ? "deferred" : "immediate";
         mode = resumeMode;
@@ -36206,7 +36240,7 @@ exports.runPdfJobChunkV2 = onRequestV2(
         });
 
         if (ticketPdfRef) {
-          await ticketPdfRef.update({
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
             status: "running",
             latestJobId: jobId,
             rendererId,
@@ -36215,59 +36249,61 @@ exports.runPdfJobChunkV2 = onRequestV2(
         }
       }
 
-      // If already complete
-      if (cursor >= guests.length) {
-        await jobRef.update({ status: "done", mode, cursor: guests.length });
-
-        if (ticketPdfRef) {
-          const readyOk = await finalizeTicketPdfState_(
-            ticketPdfRef,
-            jobRef,
-            ticketId,
-            jobId,
-            rendererId,
-            guests.length
-          );
-
-          if (!readyOk) {
-            return res.status(409).json({
-              error: "PDF completion check failed. Ticket summary not marked ready.",
-              jobId,
-              rendererId,
-            });
-          }
+      // An active job may have reached the last checkpoint but not yet
+      // completed Drive verification. Reuse normal finalization, not GAS.
+      if (cursor === guests.length) {
+        await claimIncomingExecution();
+        const readyOk = await completePdfWorkerJob_({
+          jobRef, ticketPdfRef, ticketId, jobId, rendererId,
+          requestedCount: guests.length, lockOwner,
+        });
+        if (!readyOk) {
+          return res.status(200).json({ ok: false, failed: true,
+            error: "PDF completion check failed. Ticket summary not marked ready.", jobId, rendererId });
         }
-
         return res.status(200).json({ ok: true, done: true, rendererId });
       }
 
-      // ticket visible state
+      // ticket visible state. No render or successor enqueue has happened
+      // in this invocation yet. A failed status write may safely retry the
+      // delivery through the current-job, terminal, cursor and lock gates.
       if (ticketPdfRef) {
-        await ticketPdfRef.update({
-          status: "running",
-          latestJobId: jobId,
-          rendererId,
-          updatedAt: Date.now(),
-        });
+        try {
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
+            status: "running",
+            latestJobId: jobId,
+            rendererId,
+            updatedAt: Date.now(),
+          });
+        } catch (stateError) {
+          console.warn("[PDF worker A.1] pre-render ticket patch failed", {
+            jobId, ticketId, code: stateError?.code || null,
+          });
+          res.set("Retry-After", "30");
+          return res.status(503).json({ ok: false, retry: "pre_render_ticket_patch", jobId });
+        }
       }
 
       // If invoked beyond immediateLimit while still immediate → defer
       if (mode === "immediate" && cursor >= immediateLimit && cursor < guests.length) {
         const nextRunAt = Date.now() + deferDelaySeconds * 1000;
 
-        await jobRef.update({ status: "deferred", mode: "deferred", nextRunAt });
+        const checkpoint = await checkpointSuccessor({ status: "deferred", mode: "deferred", nextRunAt }, cursor, nextRunAt);
 
         if (ticketPdfRef) {
-          await ticketPdfRef.update({
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
             status: "deferred",
+            jobStatus: "deferred",
             nextRunAt,
             latestJobId: jobId,
             rendererId,
+            doneCount: checkpoint.doneCount,
+            errorCount: checkpoint.errorCount,
             updatedAt: Date.now(),
           });
         }
 
-        await enqueueRunPdfChunk(jobId, cursor, deferDelaySeconds, rendererId);
+        if (!await dispatchSuccessor()) return;
         return res.status(200).json({ ok: true, deferred: true, cursor, nextRunAt, rendererId });
       }
 
@@ -36277,8 +36313,13 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
       if (end <= cursor) {
         const nextRunAt = Date.now() + deferDelaySeconds * 1000;
-        await jobRef.update({ status: "deferred", mode: "deferred", nextRunAt });
-        await enqueueRunPdfChunk(jobId, cursor, deferDelaySeconds, rendererId);
+        const checkpoint = await checkpointSuccessor({ status: "deferred", mode: "deferred", nextRunAt }, cursor, nextRunAt);
+        await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
+          status: "deferred", jobStatus: "deferred", nextRunAt, rendererId,
+          doneCount: checkpoint.doneCount, errorCount: checkpoint.errorCount,
+          updatedAt: Date.now(),
+        });
+        if (!await dispatchSuccessor()) return;
         return res.status(200).json({ ok: true, deferred: true, cursor, nextRunAt, rendererId });
       }
 
@@ -36287,65 +36328,78 @@ exports.runPdfJobChunkV2 = onRequestV2(
       if (!tSnap.exists()) throw new Error(`Ticket not found: ${ticketId}`);
       const tVal = tSnap.val() || {};
 
-      //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-      //:::::::::::::::::::::compute once per invocation (outside the guest loop)::::::::::::::::
-      //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-      const templateId = String(tVal?.form?.templateId || tVal?.templateId || "").trim();
-      const inviteTitle = computeHostNameForTicket(tVal); // you already have this helper :contentReference[oaicite:11]{index=11}
-
-      // BG layers from JSON (private category)
-      const slideAssets = await loadPrivateSlideAssets_();
-      const row = slideAssets[templateId] || {};
-      const bgArr = Array.isArray(row.frameBg) ? row.frameBg : [];
-      const bg1Path = bgArr[0] || "";
-      const bg2Path = bgArr[1] || "";
-
-      const [bg1Exists] = bg1Path ? await bucket.file(bg1Path).exists() : [false];
-      const [bg2Exists] = bg2Path ? await bucket.file(bg2Path).exists() : [false];
-      console.log("[BG exists]", { bg1Path, bg1Exists, bg2Path, bg2Exists });
-
-      // Download BG assets from Storage
-      const bg1 = bg1Path ? await downloadBucketImageAsBase64_(bg1Path) : { b64: "", mime: "" };
-      const bg2 = bg2Path ? await downloadBucketImageAsBase64_(bg2Path) : { b64: "", mime: "" };
-
-      // HERO: user upload if present, otherwise parse merged HTML and extract the resolved src
-      const heroUrl =
-        String(tVal?.assets?.uploadedImageUrl || tVal?.form?.uploadedImageUrl || "").trim() ||
-        await extractHeroUrlFromMergedHtml_(tVal);
-
-      let hero = { b64: "", mime: "" };
-      if (heroUrl) {
-        const heroBuf = await fetchUrlAsBuffer_(heroUrl);
-        hero = { b64: heroBuf.toString("base64"), mime: detectMimeFromBuffer_(heroBuf) };
+      if (String(tVal.ownerUid || "").trim() !== accountWriteUid) {
+        throw pdfWorkerControlError_("pdf_worker_current_job_changed", "PDF ticket owner changed after lifecycle authorization.");
       }
 
-      //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-      //:::::::::::::::::::::compute once per invocation (outside the guest loop)::::::::::::::::
-      //:::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
-
-
-
+      // Keep the legacy once-per-chunk asset reuse, but initialize it lazily.
+      // A quota-only wake-up or a chunk containing only completed/verified
+      // indexes must not download or encode images. Downloads themselves
+      // validate existence; the former diagnostic exists() calls were redundant.
+      let renderAssets = null;
+      const loadRenderAssets = async () => {
+        const templateId = String(tVal?.form?.templateId || tVal?.templateId || "").trim();
+        const inviteTitle = computeHostNameForTicket(tVal);
+        const slideAssets = await loadPrivateSlideAssets_();
+        const row = slideAssets[templateId] || {};
+        const bgArr = Array.isArray(row.frameBg) ? row.frameBg : [];
+        const bg1Path = bgArr[0] || "";
+        const bg2Path = bgArr[1] || "";
+        const bg1 = bg1Path ? await downloadBucketImageAsBase64_(bg1Path) : { b64: "", mime: "" };
+        const bg2 = bg2Path ? await downloadBucketImageAsBase64_(bg2Path) : { b64: "", mime: "" };
+        const heroUrl = String(tVal?.assets?.uploadedImageUrl || tVal?.form?.uploadedImageUrl || "").trim() ||
+          await extractHeroUrlFromMergedHtml_(tVal);
+        let hero = { b64: "", mime: "" };
+        if (heroUrl) {
+          const heroBuf = await fetchUrlAsBuffer_(heroUrl);
+          hero = { b64: heroBuf.toString("base64"), mime: detectMimeFromBuffer_(heroBuf) };
+        }
+        return { inviteTitle, bg1, bg2, hero };
+      };
 
       const outFolderId = String(process.env.PDF_OUTPUT_FOLDER_ID || "").trim();
       if (!outFolderId) throw new Error("Missing env PDF_OUTPUT_FOLDER_ID");
 
-      const baseDone = Number(job.doneCount || 0);
-      const baseErr = Number(job.errorCount || 0);
-      let doneIncr = 0;
-      let errIncr = 0;
+      // Counts are derived from persisted result rows at every checkpoint.
 
+      // Renderer maintenance uses the existing quota_wait state and successor
+      // transaction, preserving cursor, pin, result rows and public messaging.
+      const deferUnavailableRenderer = async (index, reason) => {
+        renderAssets = null;
+        const delaySec = Math.max(60, Math.min(3600, deferDelaySeconds || 900));
+        const nextRunAt = Date.now() + delaySec * 1000;
+        const checkpoint = await checkpointSuccessor({
+          cursor:index, status:'quota_wait', mode:'quota_wait', nextRunAt,
+        }, cursor, nextRunAt);
+        await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
+          status:'quota_wait', jobStatus:'quota_wait', nextRunAt,
+          latestJobId:jobId, rendererId, doneCount:checkpoint.doneCount,
+          errorCount:checkpoint.errorCount, updatedAt:Date.now(),
+        });
+        console.log('[PDF renderer gate] deferred without new render', {jobId,ticketId,rendererId,index,reason,nextRunAt});
+        if (!await dispatchSuccessor()) return;
+        return res.status(200).json({ok:true,paused:'quota_wait',reason,cursor:index,nextRunAt,rendererId});
+      };
 
       // ---- Process guests (single loop: idempotent + quota-aware) ----
+      await claimIncomingExecution();
       for (let i = cursor; i < end; i++) {
+        await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+        await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+        // Verified present indexes are never rendered by missing-only repair,
+        // even if an older result row was not marked done in RTDB.
+        if (repairIndexes && !repairIndexes.has(i)) continue;
         const guestNameRaw = String(guests[i] ?? "").trim() || "General Invitation";
         const guestNameFile = safeFilePart(guestNameRaw, "General_Invitation");
 
         // Idempotency: skip if already done
         const rSnap = await jobRef.child(`results/${i}`).get();
         if (rSnap.exists() && rSnap.val()?.status === "done") {
-          await jobRef.child("lock").update({ expiresAt: Date.now() + LEASE_MS });
           continue;
         }
+
+        const rendererGate = await pdfWorkerRendererGate_(rendererId);
+        if (!rendererGate.allowed) return await deferUnavailableRenderer(i, rendererGate.reason);
 
         // ---- QUOTA GATE (1 token per guest) ----
         const tok = await consumeGasTokens_(rendererId, 1);
@@ -36361,26 +36415,31 @@ exports.runPdfJobChunkV2 = onRequestV2(
         const nextRunAtQuota = Math.max(candidate || 0, Date.now() + 5_000);
 
         if (Number(tok?.granted || 0) < 1) {
-          await jobRef.update({
+          // Drop the per-chunk image references before scheduling/DB writes.
+          renderAssets = null;
+          logCapacity("before_quota_wait", i);
+          const delaySec = Math.max(5, Math.ceil((nextRunAtQuota - Date.now()) / 1000));
+          const checkpoint = await checkpointSuccessor({
             cursor: i,
             status: "quota_wait",
             mode: "quota_wait",
             nextRunAt: nextRunAtQuota,
-            updatedAt: Date.now(),
-          });
+          }, cursor, Math.max(nextRunAtQuota, Date.now() + delaySec * 1000));
 
           if (ticketPdfRef) {
-            await ticketPdfRef.update({
+            await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
               status: "quota_wait",
+              jobStatus: "quota_wait",
               nextRunAt: nextRunAtQuota,
               latestJobId: jobId,
               rendererId,
+              doneCount: checkpoint.doneCount,
+              errorCount: checkpoint.errorCount,
               updatedAt: Date.now(),
             });
           }
 
-          const delaySec = Math.max(5, Math.ceil((nextRunAtQuota - Date.now()) / 1000));
-          await enqueueRunPdfChunk(jobId, i, delaySec, rendererId);
+          if (!await dispatchSuccessor()) return;
 
           return res.status(200).json({
             ok: true,
@@ -36396,9 +36455,27 @@ exports.runPdfJobChunkV2 = onRequestV2(
           });
         }
 
+        if (!renderAssets) {
+          // This is intentionally outside the per-guest renderer catch:
+          // asset setup failure is an order-level failure, not a failed PDF.
+          // A granted quota token may be consumed on such a failure, which
+          // conservatively avoids undercounting attempts; no token refund.
+          renderAssets = await loadRenderAssets();
+          logCapacity("after_assets", i, [renderAssets.bg1, renderAssets.bg2, renderAssets.hero]
+            .reduce((n, asset) => n + (typeof asset.b64 === "string" ? asset.b64.length : 0), 0));
+          // Asset I/O can take time. Revalidate both fences before the GAS call.
+          await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+          await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+        }
+
         // ---- Render + persist result ----
+        // Only a renderer exception becomes a guest error row. A failed
+        // post-render RTDB write may have an uncertain outcome and must go
+        // to the terminal support path, not overwrite a possibly-done row.
+        let pdfInfo;
+        logCapacity("before_render", i);
         try {
-          const pdfInfo = await renderInvitationPdfBuffer_SLIDES({
+          pdfInfo = await renderInvitationPdfBuffer_SLIDES({
             rendererId,
             ticketId,
             guestName: guestNameRaw,
@@ -36407,82 +36484,82 @@ exports.runPdfJobChunkV2 = onRequestV2(
             index: i,
             outputFolderId: outFolderId,
             subFolderName: ticketId,
+            expectedEndpointFingerprint: job.recoveryRendererEndpointFingerprint,
+            expectedRootFingerprint: job.recoveryOutputRootFingerprint,
             filename: `${guestNameFile}_${ticketId}_p${String(i + 1).padStart(2, "0")}.pdf`,
 
-            // extra context/assets already computed outside the loop
-            inviteTitle,
-            bg1,
-            bg2,
-            hero,
+            // Reuse the same lazily prepared assets within this invocation.
+            ...renderAssets,
           });
 
-          await admin.database().ref(`tickets/${ticketId}/pdf/drive`).transaction((cur) => {
-            if (cur && cur.ticketFolderLink) return; // already stored
-            return {
-              ticketFolderId: pdfInfo.ticketFolderId || null,
-              ticketFolderLink: pdfInfo.ticketFolderLink || null,
-              shareVerified: pdfInfo?.debug?.shareVerified === true,
-              shareError: pdfInfo?.debug?.shareError || null,
-              updatedAt: admin.database.ServerValue.TIMESTAMP,
-            };
-          });
-
-          //fixing the “set folder once” transaction
-          // Make ticket folder link available for HostAdmin + email (set once)
-          //This prevents partial Drive metadata from becoming permanent.
-          if (pdfInfo?.ticketFolderLink || pdfInfo?.ticketFolderId) {
-            const driveRef = admin.database().ref(`tickets/${ticketId}/pdf/drive`);
-
-            await driveRef.transaction((cur) => {
-              cur = cur || {};
-
-              // Only skip if both important fields are already present.
-              if (cur.ticketFolderId && cur.ticketFolderLink) {
-                return cur;
-              }
-
-              return {
-                ...cur,
-                ticketFolderId: cur.ticketFolderId || pdfInfo.ticketFolderId || null,
-                ticketFolderLink: cur.ticketFolderLink || pdfInfo.ticketFolderLink || null,
-                updatedAt: admin.database.ServerValue.TIMESTAMP,
-              };
-            });
-          }
-          //::::::::::::::::::::::::::::::::::::::::::::::::::::
-
-          //:::::::::store folder info in each job result row::::::::
-          await jobRef.child(`results/${i}`).set({
-            guestName: guestNameRaw,
-            status: "done",
-            pdfFileId: pdfInfo.pdfFileId,
-            webViewLink: pdfInfo.webViewLink || null,
-            downloadLink: pdfInfo.downloadLink || null,
-
-            // Important for deterministic Drive reconciliation.
-            ticketFolderId: pdfInfo.ticketFolderId || null,
-            ticketFolderLink: pdfInfo.ticketFolderLink || null,
-
-            updatedAt: Date.now(),
-          });
-          //::::::::::::::::::::::::::::::::::::::::
-
-          doneIncr++;
         } catch (e) {
+          // This error is raised before a GAS HTTP request is made. No guest
+          // failure row, no replay of an uncertain renderer outcome, no refund.
+          if (e?.code === 'pdf_renderer_gate_defer') {
+            return await deferUnavailableRenderer(i, e.rendererGateReason || 'renderer_disabled');
+          }
+          logCapacity("render_failed", i);
+          // C.1: a known renderer-wide configuration failure must not
+          // consume the remaining guest manifest. Use the existing guarded
+          // support-required path; never automatically replay this render.
+          if (["GAS error: server_misconfig", "GAS error: existing_artifact_review",
+               "GAS error: renderer_busy_review", "GAS error: renderer_outcome_uncertain",
+               "GAS error: unauthorized", "GAS error: output_folder_mismatch"].includes(e?.message)) {
+            console.error("[PDF renderer C.2] order stopped for review", {
+              ticketId, jobId, rendererId, index: i, code: e.message.slice(11),
+            });
+            throw e;
+          }
+          await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+          await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
           await jobRef.child(`results/${i}`).set({
             guestName: guestNameRaw,
             status: "error",
             error: String(e?.message || e),
             updatedAt: Date.now(),
           });
-
-          errIncr++;
+          continue;
         }
 
-        // Extend lock during long runs
-        await jobRef.child("lock").update({ expiresAt: Date.now() + LEASE_MS });
+        logCapacity("after_render", i);
+        await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+        await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+
+        // Persist the folder once, but refresh sharing evidence on every GAS result.
+        // An existing folder URL must never freeze an earlier false shareVerified value.
+        if (pdfInfo?.ticketFolderLink || pdfInfo?.ticketFolderId) {
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, (current) => {
+            const existing = current.drive || {};
+            return {
+              drive: {
+                ...existing,
+                ticketFolderId: existing.ticketFolderId || pdfInfo.ticketFolderId || null,
+                ticketFolderLink: existing.ticketFolderLink || pdfInfo.ticketFolderLink || null,
+                shareVerified: pdfInfo?.debug?.shareVerified === true,
+                shareError: pdfInfo?.debug?.shareError || null,
+                updatedAt: admin.database.ServerValue.TIMESTAMP,
+              },
+            };
+          });
+        }
+
+        await jobRef.child(`results/${i}`).set({
+          guestName: guestNameRaw,
+          status: "done",
+          pdfFileId: pdfInfo.pdfFileId,
+          webViewLink: pdfInfo.webViewLink || null,
+          downloadLink: pdfInfo.downloadLink || null,
+          ticketFolderId: pdfInfo.ticketFolderId || null,
+          ticketFolderLink: pdfInfo.ticketFolderLink || null,
+          updatedAt: Date.now(),
+        });
+        logCapacity("after_result", i);
       }
 
+      // Do not keep large images reachable while committing the next chunk
+      // or doing final Drive verification. No forced garbage collection.
+      renderAssets = null;
+      logCapacity("before_checkpoint");
       // Decide next status
       let nextStatus = "running";
       let nextMode = mode;
@@ -36498,37 +36575,26 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
       const updateObj = {
         cursor: end,
-        status: nextStatus,
+        // The last cursor is a processing checkpoint, not proof of readiness.
+        status: nextStatus === "done" ? "running" : nextStatus,
         mode: nextMode,
-        doneCount: baseDone + doneIncr,
-        errorCount: baseErr + errIncr,
       };
       if (nextStatus === "deferred") updateObj.nextRunAt = nextRunAt;
       else updateObj.nextRunAt = 0;
 
-      await jobRef.update(updateObj);
+      const checkpoint = end < guests.length
+        ? await checkpointSuccessor(updateObj, cursor, nextStatus === "deferred" ? nextRunAt : Date.now() + 8000)
+        : await commitPdfWorkerCheckpoint_(jobRef, lockOwner, updateObj, cursor);
 
 
       // ticket summary
       if (ticketPdfRef) {
         if (nextStatus === "done") {
-          const readyOk = await finalizeTicketPdfState_(
-            ticketPdfRef,
-            jobRef,
-            ticketId,
-            jobId,
-            rendererId,
-            guests.length
-          );
-
+          const readyOk = await completePdfWorkerJob_({
+            jobRef, ticketPdfRef, ticketId, jobId, rendererId,
+            requestedCount: guests.length, lockOwner,
+          });
           if (!readyOk) {
-            await jobRef.update({
-              status: "error",
-              mode: "failed",
-              cursor: guests.length,
-              updatedAt: Date.now(),
-            });
-
             return res.status(200).json({
               ok: true,
               failed: true,
@@ -36537,50 +36603,25 @@ exports.runPdfJobChunkV2 = onRequestV2(
               rendererId,
             });
           }
-
-
-          // ✅ Finalize ticket after PDFs are ready (prevents future modifications/publish)
-          await admin.database().ref(`tickets/${ticketId}/access`).transaction((cur) => {
-            cur = cur || {};
-            if (cur.isFinalized === true) return; // already finalized
-            return {
-              ...cur,
-              isFinalized: true,
-              finalizedAt: Date.now(),
-              finalizedReason: "pdf_ready_v2",
-              finalizedJobId: jobId,
-            };
-          });
-
-          // email after ready (custom email)
-          const shouldSend = await markPdfReadyEmailSentOnce(ticketId);
-          if (shouldSend) {
-            try {
-              const tSnap2 = await admin.database().ref(`tickets/${ticketId}`).get();
-              const tVal2 = tSnap2.val() || {};
-              const folderLink = String(tVal2?.pdf?.drive?.ticketFolderLink || "").trim();
-              if (!folderLink) throw new Error("folderLink missing");
-
-              await notifyHostPdfsReadyFolderOnly_({ ticketId, tVal: tVal2, folderLink });
-              await syncPdfReadyStatusMirror_(ticketId);
-            } catch (e) {
-              console.warn("[pdfReadyEmail] failed; will allow retry", ticketId, String(e?.message || e));
-              await admin.database().ref(`tickets/${ticketId}/status/pdfReadyEmailSent`).set(false);
-            }
-          }
         } else if (nextStatus === "deferred") {
-          await ticketPdfRef.update({
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
             status: "deferred",
+            jobStatus: "deferred",
             nextRunAt,
             latestJobId: jobId,
             rendererId,
+            doneCount: checkpoint.doneCount,
+            errorCount: checkpoint.errorCount,
             updatedAt: Date.now(),
           });
         } else {
-          await ticketPdfRef.update({
+          await patchCurrentPdfWorkerTicket_(ticketPdfRef, jobId, {
             status: "running",
+            jobStatus: "running",
             latestJobId: jobId,
             rendererId,
+            doneCount: checkpoint.doneCount,
+            errorCount: checkpoint.errorCount,
             updatedAt: Date.now(),
             nextRunAt: 0,
           });
@@ -36590,11 +36631,7 @@ exports.runPdfJobChunkV2 = onRequestV2(
 
       // Enqueue next chunk
       if (end < guests.length) {
-        if (nextStatus === "deferred") {
-          await enqueueRunPdfChunk(jobId, end, deferDelaySeconds, rendererId);
-        } else {
-          await enqueueRunPdfChunk(jobId, end, 8, rendererId);
-        }
+        if (!await dispatchSuccessor()) return;
       }
 
       return res.status(200).json({ ok: true, cursor: end, total: guests.length, rendererId });
@@ -36602,67 +36639,77 @@ exports.runPdfJobChunkV2 = onRequestV2(
     } catch (e) {
       const technicalError = String(e?.message || e);
 
-      console.log(
-        "[runPdfJobChunkV2] terminal error:",
-        e?.stack || technicalError
-      );
-
-      let supportState = {
-        supportCode: buildPdfSupportCode_(ticketId, jobId),
-        publicError: buildPdfPublicFailureMessage_(
-          buildPdfSupportCode_(ticketId, jobId)
-        ),
-      };
-
-      try {
-        supportState = await markPdfFailureSupportRequired_({
-          ticketId,
-          jobId,
-          rendererId,
-          technicalError,
-          job,
-          jobStatus: "error",
+      if (successorCheckpointAttempted) {
+        // The atomic checkpoint may have committed even if the acknowledgement
+        // was lost. Do not mark the job failed or replay the current chunk.
+        // B.2 supplies the durable recovery driver for pending/uncertain intents.
+        console.error('[PDF scheduling B.1] successor checkpoint or dispatch requires reconciliation', {
+          jobId, ticketId, operationId: successorIntent?.operationId || null,
+          code: typeof e?.code === 'string' || typeof e?.code === 'number' ? e.code : null,
         });
-      } catch (supportError) {
-        console.error(
-          "[runPdfJobChunkV2] support escalation failed:",
-          supportError?.stack || String(supportError)
-        );
-
-        try {
-          await jobRef.update({
-            status: "error",
-            mode: "failed",
-            nextRunAt: 0,
-            updatedAt: Date.now(),
-          });
-        } catch { }
-
-        try {
-          if (ticketPdfRef) {
-            await ticketPdfRef.update({
-              status: "error",
-              jobStatus: "error",
-              latestJobId: jobId,
-              rendererId,
-              nextRunAt: 0,
-              updatedAt: Date.now(),
-
-              publicStatus: "support_required",
-              canRetry: false,
-              publicError: supportState.publicError,
-              supportCode: supportState.supportCode,
-              supportContact: getPdfSupportEmail_(),
-              supportRequestedAt: Date.now(),
-
-              lastError: technicalError.slice(0, 4000),
-            });
-          }
-        } catch { }
+        return res.status(200).json({ok:false, paused:'scheduling_review', code:'pdf_schedule_review_required',
+          jobId, operationId:successorIntent?.operationId || null});
       }
 
-      // This job is now deliberately terminal and assigned to administration.
-      // HTTP 200 prevents Cloud Tasks from retrying the same configuration failure.
+      // Before the current-job gate is established, no rendering has run.
+      // Retrying delivery is safe; never terminalize an unverified job.
+      if (!jobLockAcquired || !executionAuthorized) {
+        console.error("[PDF worker A] pre-execution verification unavailable", { jobId, ticketId, error: technicalError });
+        res.set("Retry-After", "30");
+        return res.status(503).json({ ok: false, retry: "worker_verification_unavailable", jobId });
+      }
+
+      console.error("[runPdfJobChunkV2] terminal error:", e?.stack || technicalError);
+      let supportState = {
+        supportCode: buildPdfSupportCode_(ticketId, jobId),
+        publicError: buildPdfPublicFailureMessage_(buildPdfSupportCode_(ticketId, jobId)),
+      };
+      let terminalStateConfirmed = false;
+
+      // Never allow a late worker that lost ownership or the current-job
+      // pointer to overwrite state, even in the error-handling path.
+      const controlConflict = [
+        "pdf_worker_lock_lost", "pdf_worker_checkpoint_conflict", "pdf_worker_current_job_changed",
+      ].includes(e?.code);
+      if (!controlConflict) {
+        try {
+          await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+          await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+          supportState = await markPdfFailureSupportRequired_({
+            ticketId, jobId, rendererId, technicalError,
+            workerLockOwner: lockOwner,
+            jobStatus: "error",
+          });
+          terminalStateConfirmed = true;
+        } catch (supportError) {
+          console.error("[runPdfJobChunkV2] support escalation failed:", supportError?.stack || String(supportError));
+          // Retain a bounded state-only fallback, but do not resend an email
+          // whose outcome may be uncertain and never bypass ownership checks.
+          try {
+            await renewPdfWorkerLock_(jobRef, lockOwner, LEASE_MS);
+            await assertCurrentPdfWorkerJob_(ticketPdfRef, jobId);
+            supportState = await markPdfFailureSupportRequired_({
+              ticketId, jobId, rendererId, technicalError,
+              workerLockOwner: lockOwner,
+              skipNotification: true,
+              jobStatus: "error",
+            });
+            terminalStateConfirmed = true;
+          } catch (fallbackError) {
+            console.error("[PDF worker A] terminal state persistence unconfirmed", { jobId, ticketId, error: String(fallbackError?.message || fallbackError) });
+          }
+        }
+      }
+
+      if (!terminalStateConfirmed) {
+        // Work may have happened. Do not deliberately replay an uncertain
+        // render or issue another task here. Package B will add durable
+        // scheduling recovery; support/monitoring must investigate this log.
+        console.error("[PDF worker A] execution requires review", { jobId, ticketId, reason: e?.code || "terminal_state_unconfirmed" });
+        return res.status(200).json({ ok: false, failed: true, code: "pdf_worker_review_required", terminalStateConfirmed: false, jobId, rendererId });
+      }
+
+      // Non-scheduling failures retain the validated A.1 terminal path.
       return res.status(200).json({
         ok: false,
         failed: true,
@@ -36679,13 +36726,13 @@ exports.runPdfJobChunkV2 = onRequestV2(
       // invocation actually acquired it.
       if (jobLockAcquired) {
         try {
-          await jobRef
-            .child("lock")
-            .set({
-              owner: "",
-              expiresAt: 0
-            });
-        } catch { }
+          const released = await releasePdfWorkerLock_(jobRef, lockOwner);
+          if (!released.accepted) {
+            console.warn("[PDF worker A.1] lock release requires review", { jobId, ticketId });
+          }
+        } catch (releaseError) {
+          console.error("[PDF worker A] lock release failed", { jobId, ticketId, error: String(releaseError?.message || releaseError) });
+        }
       }
 
       // Release the account lifecycle write lease.
@@ -36713,6 +36760,7 @@ exports.runPdfJobChunkV2 = onRequestV2(
           );
         }
       }
+      logCapacity("exit");
     }
   }
 );
@@ -36761,6 +36809,156 @@ exports.getPdfJobStatusV2 = onRequestV2({ region: "europe-west1", secrets: [MSI_
     return res.status(500).json({ error: String(e?.message || e) });
   }
 });
+
+// ================= MSI PDF Package B.4 — authenticated host status =================
+// E.2: bounded advisory task observations. No job/ticket writes, leases,
+// task creation, dispatch, or authorization. Cache is per instance only.
+const PDF_HOST_QUEUE_OBSERVATIONS_ = new Map();
+const PDF_HOST_QUEUE_OBSERVATION_TTL_ = 60_000;
+function pdfHostQueueTargetValid_(jobId,op) {
+  const project=String(process.env.GCLOUD_PROJECT||process.env.GOOGLE_CLOUD_PROJECT||'').trim();
+  const location=String(process.env.TASKS_LOCATION||'europe-west1').trim(),queue=String(process.env.TASKS_QUEUE||'pdf-jobs-euw1').trim();
+  return project===firebaseProjectId && !!String(process.env.TASK_RUNPDF_URL||'').trim() &&
+    op.targetFingerprint===pdfSchedulingTargetFingerprint_(project,location,queue) &&
+    op.taskName===tasks.taskPath(project,location,queue,`pdf-${op.operationId}-${jobId}-${op.cursor}`);
+}
+function pdfHostQueueObservationKey_(j) {
+  const op=j?.scheduling;
+  return JSON.stringify([j?.ticketId,j?.status,j?.mode,j?.cursor,j?.doneCount,j?.errorCount,j?.updatedAt,
+    j?.lock?.owner,j?.lock?.expiresAt,op?.operationId,op?.taskName,op?.state,op?.scheduledFor,
+    op?.targetFingerprint,op?.attemptCount,op?.executionStartedAt,op?.executionOwner]);
+}
+async function observePdfHostQueue_(j) {
+  const key=pdfHostQueueObservationKey_(j), now=Date.now();
+  const prior=PDF_HOST_QUEUE_OBSERVATIONS_.get(key);
+  if (prior?.pending) return prior.pending;
+  if (prior && now-prior.at<PDF_HOST_QUEUE_OBSERVATION_TTL_) return prior.result;
+  // Never grow the advisory cache without bound. Eviction only causes rechecking.
+  if (PDF_HOST_QUEUE_OBSERVATIONS_.size>=256 && !prior) {
+    const evict=[...PDF_HOST_QUEUE_OBSERVATIONS_].find(([,v])=>!v.pending);
+    if (!evict) return 'unknown';
+    PDF_HOST_QUEUE_OBSERVATIONS_.delete(evict[0]);
+  }
+  const pending=Promise.resolve().then(async()=>{
+    let result='unknown';
+    try {
+      const [task]=await tasks.getTask({name:j.scheduling.taskName},{timeout:5000,retry:null});
+      if (task?.name===j.scheduling.taskName) result='present';
+    } catch(e) {
+      // NOT_FOUND can race successful execution; require two observations of
+      // the same unchanged job/operation, separated by the observation TTL.
+      if (Number(e?.code)===5) result=['missing_once','missing_confirmed'].includes(prior?.result)?'missing_confirmed':'missing_once';
+      else console.warn('[PDF host E.2] queue observation unavailable',{code:Number(e?.code)||0});
+    }
+    PDF_HOST_QUEUE_OBSERVATIONS_.set(key,{at:Date.now(),result});
+    return result;
+  });
+  PDF_HOST_QUEUE_OBSERVATIONS_.set(key,{pending});
+  return pending;
+}
+
+function pdfHostStatusView_(ticket, job, jobId, now, recoveryMode, queueEvidence=null, durable=false) {
+  const p=ticket?.pdf||{};
+  const result=(state,canResume=false)=>({state,canResume,jobId:jobId||null,
+    ...(canResume?{operationId:job.scheduling.operationId}:{}),
+    nextRunAt:Number.isSafeInteger(job?.scheduling?.scheduledFor)?job.scheduling.scheduledFor:
+      Number.isSafeInteger(job?.nextRunAt)?job.nextRunAt:0,
+    automaticRecoveryEnabled:recoveryMode==='recover'});
+  if (!jobId || !job || job.ticketId!==ticket.ticketId || p.latestJobId!==jobId) return result('review');
+  const startExpiry=Number(ticket.pdfStartLease?.expiresAt||0), lockExpiry=Number(job.lock?.expiresAt||0);
+  if (!Number.isSafeInteger(startExpiry)||startExpiry<0||!Number.isSafeInteger(lockExpiry)||lockExpiry<0) return result('review');
+  if (startExpiry>now || lockExpiry>now) return result('busy');
+  const terminal=['error','incomplete','failed'].includes(job.status);
+  if (terminal && (p.publicStatus==='support_required'||(p.status==='error'&&['error','incomplete'].includes(p.jobStatus))))
+    return result('terminal');
+  if (job.status==='done') return result('verifying');
+  if (!pdfRecoveryTicketScope_(ticket,job,jobId,now) || !['gasA','gasB'].includes(job.rendererId) ||
+      !Number.isSafeInteger(job.cursor) || job.cursor<0 || job.cursor>job.requestedCount ||
+      !Number.isSafeInteger(job.doneCount) || job.doneCount<0 || !Number.isSafeInteger(job.errorCount) || job.errorCount<0 ||
+      job.doneCount+job.errorCount>job.requestedCount || !Number.isSafeInteger(job.nextRunAt) || job.nextRunAt<0) return result('review');
+  const d=classifyPdfRecoveryJob_(job,now), op=job.scheduling;
+  if (d==='worker_busy') return result('busy');
+  const durableEligible=durable && recoveryMode==='recover' && pdfDurableRenewalEligible_(job,now) && pdfHostQueueTargetValid_(jobId,op);
+  if (durableEligible && op.state!=='confirmed') return result(op.lastRecoveryLookupCode && ![5].includes(op.lastRecoveryLookupCode)?'review':'delayed');
+  if (d==='scheduled') return result(job.status==='quota_wait'?'quota_wait':job.status==='deferred'?'deferred':'scheduled');
+  if (d==='recover') {
+    // Same target and identity as B.2; status never grants permission to replace it.
+    const project=String(process.env.GCLOUD_PROJECT||process.env.GOOGLE_CLOUD_PROJECT||'').trim();
+    const location=String(process.env.TASKS_LOCATION||'europe-west1').trim(),queue=String(process.env.TASKS_QUEUE||'pdf-jobs-euw1').trim();
+    if (project!==firebaseProjectId || !String(process.env.TASK_RUNPDF_URL||'').trim() ||
+        op.targetFingerprint!==pdfSchedulingTargetFingerprint_(project,location,queue) ||
+        op.taskName!==tasks.taskPath(project,location,queue,`pdf-${op.operationId}-${jobId}-${op.cursor}`)) return result('review');
+    if (op.lastRecoveryLookupCode && ![5].includes(op.lastRecoveryLookupCode)) return result('review');
+    return result('resume',true);
+  }
+  if (d==='verify_confirmed' || d==='recovery_cooldown') {
+    // E.2: an acknowledged continuation can be overdue because the queue is busy.
+    // Only the read-only, current-operation observation can distinguish this.
+    if (op?.state==='confirmed') {
+      if (!pdfHostQueueTargetValid_(jobId,op)) return result('review');
+      if (queueEvidence==='present') return result(job.status==='quota_wait'?'quota_wait':job.status==='deferred'?'deferred':'scheduled');
+      if (queueEvidence==='missing_confirmed') return result(durableEligible?'delayed':'review');
+      return result('delayed');
+    }
+    if (op?.lastRecoveryLookupCode===5 && (op.state==='confirmed'||op.lastErrorCode===6||op.attemptCount>=6)) return result('review');
+    if (op?.lastRecoveryLookupCode && op.lastRecoveryLookupCode!==5) return result('review');
+    if (op?.state==='confirmed'||op?.lastErrorCode===6||op?.attemptCount>=6) return result(recoveryMode==='recover'?'delayed':'review');
+    return result('cooldown');
+  }
+  return result('review');
+}
+
+exports.getPdfHostStatusV2 = onRequestV2({region:REGION,timeoutSeconds:30,memory:"256MiB"},async(req,res)=>{
+  if (applyCors_(req,res)) return;
+  res.set('Cache-Control','no-store');
+  if (req.method!=='POST') return res.status(405).json({ok:false,code:'method_not_allowed'});
+  let uid;
+  try { await requireValidAppCheck_(req); uid=await requireAuthUid(req); }
+  catch(e) { return res.status(e?.statusCode===403?403:401).json({ok:false,code:'authentication_required'}); }
+  const ticketId=req.body?.ticketId;
+  if (!pdfRecoverySafeKey_(ticketId)) return res.status(400).json({ok:false,code:'invalid_ticket'});
+  try {
+    const tref=admin.database().ref(`tickets/${ticketId}`), t=(await tref.get()).val();
+    if (!t || t.ownerUid!==uid) return res.status(404).json({ok:false,code:'ticket_not_found'});
+    const lifecycle=await readAccountLifecycleWriteLock_(uid);
+    if (lifecycle.writeLocked===true || lifecycle.state!=='active' || t.access?.isDeleted===true ||
+        !isPaidStatus_(t.access?.paymentStatus) || (t.access?.expiresAt!=null && (!Number.isFinite(t.access.expiresAt)||t.access.expiresAt<=Date.now())))
+      return res.status(409).json({ok:false,code:'ticket_unavailable'});
+    const jid=t.pdf?.latestJobId;
+    let j=pdfRecoverySafeKey_(jid)?(await admin.database().ref(`pdfJobs/${jid}`).get()).val():null;
+    const mode=await pdfRecoveryMode_();
+    const durable=mode==='recover' && await pdfDurableContinuationEnabled_();
+    let fresh=(await tref.get()).val();
+    if (!fresh || fresh.ownerUid!==uid || fresh.pdf?.latestJobId!==jid || fresh.access?.isDeleted===true ||
+        !isPaidStatus_(fresh.access?.paymentStatus) || (fresh.access?.expiresAt!=null && (!Number.isFinite(fresh.access.expiresAt)||fresh.access.expiresAt<=Date.now())))
+      return res.status(409).json({ok:false,code:'pdf_host_state_changed'});
+    let view=pdfHostStatusView_({...fresh,ticketId},j,pdfRecoverySafeKey_(jid)?jid:null,Date.now(),mode,null,durable);
+    // Lookup only a valid overdue confirmed operation. No lookup during active
+    // processing, normal future scheduling, or uncertain execution/recovery.
+    if (view.state==='delayed' && j?.scheduling?.state==='confirmed' &&
+        ['verify_confirmed','recovery_cooldown'].includes(classifyPdfRecoveryJob_(j,Date.now())) &&
+        pdfHostQueueTargetValid_(jid,j.scheduling)) {
+      const key=pdfHostQueueObservationKey_(j);
+      const evidence=await observePdfHostQueue_(j);
+      // The task may have run while GetTask was in flight. Never interpret
+      // an observation against a newer checkpoint, lock, or operation.
+      j=(await admin.database().ref(`pdfJobs/${jid}`).get()).val();
+      fresh=(await tref.get()).val();
+      const latestLifecycle=await readAccountLifecycleWriteLock_(uid);
+      if (!fresh || fresh.ownerUid!==uid || fresh.pdf?.latestJobId!==jid || fresh.access?.isDeleted===true ||
+          !isPaidStatus_(fresh.access?.paymentStatus) || (fresh.access?.expiresAt!=null && (!Number.isFinite(fresh.access.expiresAt)||fresh.access.expiresAt<=Date.now())) ||
+          latestLifecycle.writeLocked===true || latestLifecycle.state!=='active')
+        return res.status(409).json({ok:false,code:'pdf_host_state_changed'});
+      view=pdfHostStatusView_({...fresh,ticketId},j,jid,Date.now(),mode,
+        key===pdfHostQueueObservationKey_(j)?evidence:null,durable && await pdfDurableContinuationEnabled_() && await pdfRecoveryMode_()==='recover');
+    }
+    return res.json({ok:true,ticketId,...view});
+  } catch(e) {
+    console.warn('[PDF host B.4] status unavailable',{code:e?.code||null});
+    return res.status(503).json({ok:false,code:'pdf_status_unavailable'});
+  }
+});
+// ================= END MSI PDF Package B.4 =================
 
 //:::::::::::::::::::::::::::End getPdfJobStatus ::::::::::::::::::::::::::::::::::::
 
@@ -36835,31 +37033,88 @@ function escHtml_(s) {
 }
 
 //:::::::::::::::::::::::PDF folder email send helper::::::::::::::::::::::::
+// MSI PDF-ready email: independent runtime translations, not Hosting locales.
+const PDF_READY_EMAIL_CATALOG_ = require("./pdf-ready-email-locales.json");
+const PDF_READY_EMAIL_LANGUAGES_ = new Set([
+  "en", "it", "fr", "de", "es", "ar", "he", "ja", "ru", "sw", "zh",
+]);
+
+function normalizePdfReadyEmailLanguage_(value) {
+  const language = String(value || "").trim().toLowerCase().split(/[-_]/)[0];
+  return PDF_READY_EMAIL_LANGUAGES_.has(language) ? language : "en";
+}
+
+function resolvePdfReadyEmailLanguage_(ticket) {
+  const selected = ticket?.preferredLanguage ||
+    ticket?.form?.preferredLanguage ||
+    ticket?.form?.language ||
+    ticket?.language ||
+    ticket?.meta?.preferredLanguage ||
+    ticket?.meta?.language ||
+    "en";
+  return normalizePdfReadyEmailLanguage_(selected);
+}
+
+// Package E: localized visitor instructions, no changes to dispatch/reservation policy.
+function pdfSharingNotificationMessage_(ticketId, tVal) {
+  const lang = resolvePdfReadyEmailLanguage_(tVal);
+  const template = PDF_READY_EMAIL_CATALOG_[lang]?.["pdfReadyEmail.sharingMessage"] || PDF_READY_EMAIL_CATALOG_.en["pdfReadyEmail.sharingMessage"];
+  return String(template || "").replace(/\{\{ticketId\}\}/g, () => String(ticketId));
+}
+
 async function notifyHostPdfsReadyFolderOnly_({ ticketId, tVal, folderLink }) {
   const ownerEmail = String(tVal?.ownerEmail || tVal?.access?.ownerEmail || "").trim();
   if (!ownerEmail) return;
 
-  const subject = `PDFs ready: ${ticketId}`;
+  const lang = resolvePdfReadyEmailLanguage_(tVal);
+  const dict = PDF_READY_EMAIL_CATALOG_[lang] || PDF_READY_EMAIL_CATALOG_.en;
+  const en = PDF_READY_EMAIL_CATALOG_.en;
+  const t = (key) => String(dict[`pdfReadyEmail.${key}`] || en[`pdfReadyEmail.${key}`] || "");
+  const safe = (key) => escHtml_(t(key));
+  const rtl = lang === "ar" || lang === "he";
+  const dir = rtl ? "rtl" : "ltr";
+  const subject = t("subject").replace(/\{\{ticketId\}\}/g, () => String(ticketId));
 
   const inviteTitle =
     (String(tVal?.form?.bride || "").trim() && String(tVal?.form?.groom || "").trim())
       ? `${String(tVal.form.bride).trim()} & ${String(tVal.form.groom).trim()}`
       : String(tVal?.invitationType || tVal?.form?.type || "Invitation").trim();
 
+  // Count comes from the verified completion record, not from user-provided text.
+  const pdfCount = Number(tVal?.pdf?.requestedCount || 0);
+  const countValid = Number.isSafeInteger(pdfCount) && pdfCount > 0;
   const html = [
-    `<p>Hello,</p>`,
-    `<p>Your PDFs are ready.</p>`,
+    `<div lang="${lang}" dir="${dir}" style="text-align:${rtl ? "right" : "left"};">`,
+    `<p>${safe("greeting")}</p>`,
+    `<p>${safe("ready")}</p>`,
     `<ul>`,
-    `<li><strong>Ticket:</strong> ${escHtml_(ticketId)}</li>`,
-    `<li><strong>Invitation:</strong> ${escHtml_(inviteTitle)}</li>`,
-    `<li><strong>PDF folder:</strong> <a href="${escHtml_(folderLink)}">Open in Drive</a></li>`,
+    `<li><strong>${safe("ticket")}:</strong> <bdi dir="ltr">${escHtml_(ticketId)}</bdi></li>`,
+    `<li><strong>${safe("invitation")}:</strong> ${escHtml_(inviteTitle)}</li>`,
+    ...(countValid ? [`<li><strong>${safe("pdfCount")}:</strong> <bdi dir="ltr">${pdfCount}</bdi></li>`] : []),
     `</ul>`,
-    `<p>Best regards,<br/>MySpecialInvitation</p>`,
+    `<p><strong>${safe("securityTitle")}</strong></p>`,
+    `<p>${safe("securityIntro")}</p>`,
+    `<p><strong>${safe("googleAccountTitle")}</strong></p>`,
+    `<p>${safe("googleAccountGuide")}</p>`,
+    `<p><strong>${safe("authTitle")}</strong></p>`,
+    `<p>${safe("securityNoGmail")}</p>`,
+    `<ol>`,
+    `<li>${safe("authFollow")}</li>`,
+    `<li>${safe("authWrongAccount")}</li>`,
+    `<li>${safe("authAnotherWay")}</li>`,
+    `</ol>`,
+    `<p>${safe("incognitoGuide")}</p>`,
+    `<p><strong>${safe("pdfFolder")}:</strong> <a href="${escHtml_(folderLink)}">${safe("openInDrive")}</a></p>`,
+    `<p>${safe("visitorReverify")}</p>`,
+    `<p>${safe("supportContact")}</p>`,
+    `<p>${safe("thankYou")}</p>`,
+    `<p>${safe("closing")}<br/>${safe("signature")}</p>`,
+    `</div>`,
   ].join("\n");
 
   await sendSupportEmailWithTimeout(
     {
-      to: [ownerEmail, "support@myspecialinvitation.com"], // optional support copy
+      to: [ownerEmail, "support@myspecialinvitation.com"],
       subject,
       html,
       replyTo: "support@myspecialinvitation.com",
@@ -37001,7 +37256,7 @@ async function mergeAndPublishHandler_(req, res) {
       return res.status(401).json({ error: "Missing Authorization Bearer token" });
     }
 
-    const decoded = await admin.auth().verifyIdToken(idToken);
+    const decoded = await admin.auth().verifyIdToken(idToken, true);
     const authUid = decoded?.uid || null;
     lifecycleUid = authUid;
 
@@ -37441,6 +37696,11 @@ exports.mergeAndPublishV2 = onRequestV2(
  */
 
 // ---------- Shared handler (Gen1 + Gen2) ----------
+async function msiCreationAvailable_() {
+  const checks = await Promise.all(["gasA","gasB"].map(id => pdfWorkerRendererGate_(id)));
+  return checks.some(result => result.allowed === true);
+}
+
 async function submitTicketIdempotentHandler_(req, res) {
   const { allowed, preflightHandled } = setCors(req, res);
   if (preflightHandled) return;
@@ -37460,6 +37720,10 @@ async function submitTicketIdempotentHandler_(req, res) {
     await requireValidAppCheck_(req);
 
     uid = await requireAuthUid(req);
+    if (req.body?.checkInvitationAvailability === true) {
+      res.set("Cache-Control", "no-store");
+      return res.status(200).json({available:await msiCreationAvailable_()});
+    }
 
     const { idempotencyKey, payload } = req.body || {};
     if (!idempotencyKey || String(idempotencyKey).length < 16) {
@@ -37539,6 +37803,9 @@ async function submitTicketIdempotentHandler_(req, res) {
     }
 
     // No submission yet for this key → create a new ticket id.
+    if (!await msiCreationAvailable_()) {
+      return res.status(503).json({code:"MSI_CREATION_PAUSED",error:"Invitation creation temporarily unavailable."});
+    }
     const ticketId = `T-${Date.now()}`;
     console.log("[submitTicketIdempotent] creating new", { ticketId });
 
@@ -38765,7 +39032,7 @@ exports.saveLatestNewsAndNotify = onRequest(
         return res.status(401).json({ error: "Missing bearer token" });
       }
 
-      const decoded = await admin.auth().verifyIdToken(match[1]);
+      const decoded = await admin.auth().verifyIdToken(match[1], true);
       uid = decoded.uid;
 
       const ticketId = String(req.body?.ticketId || "").trim();
@@ -38921,7 +39188,7 @@ function canManageRoles(request) {
 }
 
 // ADD — Lifecycle-protected role management.
-exports.setUserRole = onCall(
+exports.setUserRole = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -39429,8 +39696,8 @@ async function resolveOwnerScannerCheckout_(db, stripe, ownerUid, paymentMode) {
 
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     if (session.metadata?.ownerUid !== ownerUid ||
-        session.metadata?.entitlementId !== entitlementId ||
-        session.metadata?.firebaseProjectId !== firebaseProjectId) {
+      session.metadata?.entitlementId !== entitlementId ||
+      session.metadata?.firebaseProjectId !== firebaseProjectId) {
       throw new Error("Existing scanner checkout does not match this account and project.");
     }
     if (session.status === "expired" && session.payment_status === "unpaid") {
@@ -39970,7 +40237,7 @@ function normalizeGuestNameForScan_(value) {
 // Manual callable helper to accrue one agent sale from a ticket.
 // Used for testing/admin repair before automatic payment-trigger wiring is added.
 // Allows admin or the ticket owner to trigger sale accrual for a paid ticket.
-exports.accrueAgentSaleForTicket = onCall(
+exports.accrueAgentSaleForTicket = deletionCheckedCall_(
   { region: "europe-west1" },
   async (request) => {
     if (!request.auth) {
@@ -40008,7 +40275,7 @@ exports.accrueAgentSaleForTicket = onCall(
 );
 
 // Reconcile one digital-only invitation against its settled Stripe activity.
-exports.reconcileAgentStripeSale = onCall(
+exports.reconcileAgentStripeSale = deletionCheckedCall_(
   { region: REGION, enforceAppCheck: true, secrets: [STRIPE_SECRET_KEY] },
   async request => {
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in first.");
@@ -40027,10 +40294,10 @@ exports.reconcileAgentStripeSale = onCall(
     const commercial = ticket?.commercial || {};
     const agentUid = commercial.agentUid;
     if (ticket?.access?.paymentStatus !== "paid" ||
-        payment.provider !== "stripe" || !/^pi_[A-Za-z0-9]+$/.test(payment.paymentRef || "") ||
-        commercial.packageKey !== "digital_only" || Number(commercial.pdfQrAmount) !== 0 ||
-        commercial.promoType !== "agent" || typeof agentUid !== "string" ||
-        !agentUid || /[.#$\[\]/]/.test(agentUid)) {
+      payment.provider !== "stripe" || !/^pi_[A-Za-z0-9]+$/.test(payment.paymentRef || "") ||
+      commercial.packageKey !== "digital_only" || Number(commercial.pdfQrAmount) !== 0 ||
+      commercial.promoType !== "agent" || typeof agentUid !== "string" ||
+      !agentUid || /[.#$\[\]/]/.test(agentUid)) {
       throw fail("Expected a paid, digital-only Stripe ticket attributed to an agent.");
     }
 
@@ -40039,11 +40306,11 @@ exports.reconcileAgentStripeSale = onCall(
     const originalMinor = payment.amountPaidMinor;
     const rate = sale?.commissionPercent;
     if (sale?.ticketId !== ticketId || sale?.agentUid !== agentUid ||
-        !Number.isSafeInteger(originalMinor) || originalMinor <= 0 ||
-        String(sale.currency).toUpperCase() !== "EUR" ||
-        toMinorUnits_(sale.finalAmount) !== originalMinor ||
-        toMinorUnits_(sale.commissionBaseAmount) !== originalMinor ||
-        !Number.isFinite(rate) || rate <= 0 || rate > 100) {
+      !Number.isSafeInteger(originalMinor) || originalMinor <= 0 ||
+      String(sale.currency).toUpperCase() !== "EUR" ||
+      toMinorUnits_(sale.finalAmount) !== originalMinor ||
+      toMinorUnits_(sale.commissionBaseAmount) !== originalMinor ||
+      !Number.isFinite(rate) || rate <= 0 || rate > 100) {
       throw fail("The original EUR sale and commission base must match the Stripe payment.");
     }
 
@@ -40056,8 +40323,8 @@ exports.reconcileAgentStripeSale = onCall(
     const charge = intent.latest_charge;
     const balance = charge?.balance_transaction;
     if (intent.status !== "succeeded" || charge?.currency !== "eur" ||
-        charge.amount_captured !== originalMinor || balance?.currency !== "eur" ||
-        balance.amount !== originalMinor || !Number.isSafeInteger(balance.fee) || balance.fee < 0) {
+      charge.amount_captured !== originalMinor || balance?.currency !== "eur" ||
+      balance.amount !== originalMinor || !Number.isSafeInteger(balance.fee) || balance.fee < 0) {
       throw fail("Stripe charge and processing fee must reconcile in EUR.");
     }
 
@@ -40066,7 +40333,7 @@ exports.reconcileAgentStripeSale = onCall(
     for await (const refund of stripe.refunds.list({ charge: charge.id, limit: 100 })) {
       if (refund.status === "failed" || refund.status === "canceled") continue;
       if (refund.status !== "succeeded" || refund.currency !== "eur" ||
-          !Number.isSafeInteger(refund.amount) || refund.amount <= 0) {
+        !Number.isSafeInteger(refund.amount) || refund.amount <= 0) {
         throw fail("Resolve pending refunds and verify the refund currency in Stripe.");
       }
       refundIds.push(refund.id);
@@ -40118,13 +40385,13 @@ exports.reconcileAgentStripeSale = onCall(
     const result = await saleRef.transaction(current => {
       if (current === null) return null;
       if (current.ticketId !== ticketId || current.agentUid !== agentUid ||
-          current.finalAmount !== sale.finalAmount || current.currency !== sale.currency ||
-          current.commissionBaseAmount !== sale.commissionBaseAmount ||
-          current.commissionPercent !== rate ||
-          (checkPayout && current.purchasedAt !== sale.purchasedAt)) return;
+        current.finalAmount !== sale.finalAmount || current.currency !== sale.currency ||
+        current.commissionBaseAmount !== sale.commissionBaseAmount ||
+        current.commissionPercent !== rate ||
+        (checkPayout && current.purchasedAt !== sale.purchasedAt)) return;
       const previous = current.stripeReconciliation;
       if (previous && (previous.paymentIntentId !== intent.id ||
-          previous.refundedMinor > refundedMinor)) return;
+        previous.refundedMinor > refundedMinor)) return;
       if (previous?.refundedMinor === refundedMinor && previous.feeMinor === feeMinor) return current;
       return {
         ...current,
@@ -40264,7 +40531,7 @@ function buildCheckinKey_(token, scannedGuestName = "") {
 // ======================================================================================
 // VALIDATE QR CHECK-IN
 // ======================================================================================
-exports.validateQrCheckin = onCall(
+exports.validateQrCheckin = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -40460,7 +40727,7 @@ exports.validateQrCheckin = onCall(
 
 
 
-exports.confirmQrCheckin = onCall(
+exports.confirmQrCheckin = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -40945,7 +41212,7 @@ exports.confirmQrCheckin = onCall(
   }
 );
 
-exports.lookupTicketForStaff = onCall(
+exports.lookupTicketForStaff = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -41049,7 +41316,7 @@ exports.lookupTicketForStaff = onCall(
 );
 
 
-exports.createScannerInvite = onCall(
+exports.createScannerInvite = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -41397,7 +41664,7 @@ exports.createScannerInvite = onCall(
 
 
 
-exports.acceptScannerInvite = onCall(
+exports.acceptScannerInvite = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -41719,7 +41986,7 @@ exports.acceptScannerInvite = onCall(
 );
 
 
-exports.revokeScannerDelegate = onCall(
+exports.revokeScannerDelegate = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -42045,7 +42312,7 @@ async function buildHostScanSummary_(db, ownerUid, limit = 20) {
 
 
 
-exports.listScannerDelegates = onCall(
+exports.listScannerDelegates = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -42309,7 +42576,7 @@ function buildScannerInviteAcceptUrl_(inviteId) {
 
 
 
-exports.getScannerInvitePublic = onCall(
+exports.getScannerInvitePublic = deletionCheckedCall_(
   {
     region: "europe-west1",
     enforceAppCheck: true, // Reject requests with missing or invalid App Check tokens.
@@ -42520,7 +42787,790 @@ exports.reportClientError = onRequest(
 // MSI retention release 1 — administrative reporting and manual PDF workflow.
 const retentionModule = require('./retention');
 const { onSchedule: onRetentionSchedule } = require('firebase-functions/v2/scheduler');
+exports.notifyAccountDriveCleanupV2 = onRetentionSchedule({region:REGION,schedule:'every 5 minutes',timeZone:'Etc/UTC',timeoutSeconds:180,memory:'512MiB',maxInstances:1,concurrency:1,retryCount:0}, async()=>{
+  await runAccountManualDriveNotifications_();
+});
 
+// DEV-only activation is enforced inside the handler; deployment remains blocked pending rules/IAM validation.
+exports.recoverPdfSchedulingV2 = onRetentionSchedule({
+  region: REGION, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
+  timeoutSeconds: 120, memory: '512MiB', maxInstances: 1, retryCount: 0,
+}, async () => { await runPdfSchedulingRecovery_(); });
+
+
+
+// ================= MSI PDF Package G.6 — independent job health monitor =================
+// Only monitoring state is written. Never invokes recovery, rendering or dispatch.
+const PDF_HEALTH_PAGE_SIZE_ = 3;
+const PDF_HEALTH_GRACE_MS_ = 15 * 60 * 1000;
+const PDF_HEALTH_CONFIRM_MS_ = 5 * 60 * 1000;
+const PDF_HEALTH_MAX_OBSERVATIONS_ = 500;
+
+// G.6.1 — operator diagnostics, never recovery authorization.
+function pdfHealthDiagnostic_(reason, j, t, jobId, now) {
+  const p=t?.pdf||{}, a=t?.access||{}, op=j?.scheduling||{};
+  const count=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+  const checks=[];
+  if (reason==='ticket_scope_requires_review') {
+    const quantity=Number(t?.commercial?.pdfQrQuantity||0)||Number(t?.pdfQrQuantity||0)||Number(t?.billableTicketQuantity||0)||0;
+    const guests=normalizeGuestsFromJob_(j?.guests);
+    const ticketGuests=Array.isArray(t?.form?.guestList)?t.form.guestList.map(v=>String(v??'').trim()).filter(Boolean):[];
+    const expires=Number(a.expiresAt||0);
+    if (!t) checks.push('ticket_missing');
+    else {
+      if (!pdfRecoverySafeKey_(t.ownerUid)) checks.push('owner_invalid');
+      if (a.isDeleted===true) checks.push('ticket_deleted');
+      if (!isPaidStatus_(a.paymentStatus)) checks.push('payment_not_authorized');
+      if (!Number.isSafeInteger(quantity)||quantity<=0||quantity!==j.requestedCount) checks.push('quantity_mismatch');
+      if (guests.length!==quantity||!arraysEqual_(guests,ticketGuests)) checks.push('guest_scope_mismatch');
+      if (a.expiresAt!=null&&(!Number.isFinite(expires)||expires<0||(expires>0&&expires<=now))) checks.push('ticket_expiry_invalid_or_expired');
+      if (!String(t.assets?.invitationUrl||'').trim()&&!String(t.assets?.invitationPath||'').trim()) checks.push('invitation_asset_missing');
+      if (p.latestJobId!==jobId) checks.push('current_job_mismatch');
+      if (!PDF_RECOVERY_ACTIVE_STATES_.includes(p.jobStatus)) checks.push('ticket_job_status_not_active');
+      if (!['queued','running','deferred','quota_wait','generating','requested'].includes(p.status)) checks.push('ticket_pdf_status_not_active');
+      if (['ready','support_required'].includes(p.publicStatus)||p.artifactsConfirmed===true||t.status?.pdfReady===true) checks.push('ticket_already_ready_or_support_required');
+      if (t.status?.pdfReadyEmailSent===true||['sent','sending','delivery_uncertain'].includes(t.status?.pdfReadyEmail?.state)) checks.push('email_state_requires_review');
+    }
+    if (!checks.length) checks.push('scope_failure_not_isolated');
+  }
+  const guidance={
+    ticket_scope_requires_review:['Ticket eligibility check failed.','Inspect the failed checks and current ticket/job relationship; determine whether the order is still outstanding.'],
+    overdue_task_missing:['Expected task returned NOT_FOUND.','Inspect scheduling intent and Drive artifacts; use the approved recovery procedure only after eligibility is established.'],
+    overdue_task_present:['Expected task exists but the job is overdue.','Inspect task schedule, dispatch attempts, queue settings and worker logs/IAM.'],
+    execution_outcome_requires_drive_review:['Execution was claimed or started; artifact outcome is uncertain.','Inventory Drive and compare against committed result rows before any intervention.'],
+    scheduling_identity_requires_review:['Scheduling target or identity could not be validated.','Compare operation ID, task name, target configuration, region and queue with the job checkpoint.'],
+    invalid_job_lock:['Job lock is invalid.','Inspect lock fields and worker execution history; do not clear the lock blindly.'],
+    invalid_scheduling_intent:['Scheduling checkpoint failed validation.','Inspect scheduling schema, timestamps, attempt count, cursor and renderer.'],
+    job_checkpoint_requires_review:['Recorded result counts disagree with the checkpoint.','Compare result rows, cursor and Drive inventory.'],
+    legacy_job_requires_reconciliation:['Job has no durable scheduling intent.','Inspect historical job and ticket state and Drive inventory; use the legacy reconciliation procedure.'],
+    task_lookup_unknown:['Task lookup was inconclusive.','Check Cloud Tasks API permissions and availability; do not treat as NOT_FOUND.'],
+    inspection_failed:['Monitor could not complete inspection.','Inspect monitor service logs, RTDB access and runtime errors.'],
+    invalid_ticket_id:['Job ticket reference is invalid.','Inspect the job reference without modifying it.']
+  };
+  const [problem,action]=guidance[reason]||['Job requires administrative review.','Inspect scheduling checkpoint, current ticket and worker logs.'];
+  const requested=count(j?.requestedCount),done=count(j?.doneCount);
+  return {project:firebaseProjectId,jobId,ticketId:pdfRecoverySafeKey_(j?.ticketId)?j.ticketId:null,
+    renderer:['gasA','gasB'].includes(j?.rendererId)?j.rendererId:null,reason,failedChecks:checks,
+    requestedCount:requested,recordedDoneCount:done,recordedErrorCount:count(j?.errorCount),
+    recordedOutstandingCount:requested!==null&&done!==null&&done<=requested?requested-done:null,
+    countsAreDriveVerified:false,problem,action,
+    safety:'Do not regenerate, reset locks, alter payment or dispatch tasks until artifact inventory and recovery eligibility are verified.',
+    rtdbPath:`/pdfJobs/${jobId}`};
+}
+
+async function pdfHealthInspectJob_(jobId, now) {
+  const db = admin.database();
+  const jobRef = db.ref(`pdfJobs/${jobId}`);
+  const j = (await jobRef.get()).val();
+  if (!j || !PDF_RECOVERY_ACTIVE_STATES_.includes(j.status) || j.mode === 'failed') return {reason:'inactive'};
+  if (!pdfRecoverySafeKey_(j.ticketId)) return {reason:'invalid_ticket_id'};
+  const ticketRef = db.ref(`tickets/${j.ticketId}`);
+  const t = (await ticketRef.get()).val();
+  if (t && t.pdf?.latestJobId && t.pdf.latestJobId !== jobId) return {reason:'not_current'};
+  if (t?.access?.isDeleted === true || t?.pdf?.artifactsConfirmed === true && t?.pdf?.status === 'ready') return {reason:'excluded'};
+  if (Number(j.lock?.expiresAt || 0) > now || Number(t?.pdfStartLease?.expiresAt || 0) > now) return {reason:'busy'};
+  const op = j.scheduling;
+  const due = Math.max(Number(j.nextRunAt || 0), Number(op?.scheduledFor || 0), Number(j.updatedAt || 0), Number(j.createdAt || 0));
+  if (Number.isFinite(due) && due > 0 && now < due + PDF_HEALTH_GRACE_MS_) return {reason:'within_grace'};
+  const fingerprint = pdfAdminHash_(pdfAdminCanonical_([j,t]));
+  let reason;
+  if (!t || !pdfRecoveryTicketScope_(t,j,jobId,now)) reason = 'ticket_scope_requires_review';
+  else {
+    const disposition = classifyPdfRecoveryJob_(j,now);
+    if (['inactive','worker_busy','scheduled'].includes(disposition)) return {reason:disposition};
+    if (disposition === 'execution_outcome_requires_drive_review') reason = disposition;
+    else if (!op || !pdfHostQueueTargetValid_(jobId,op)) reason = 'scheduling_identity_requires_review';
+    else if (['recover','verify_confirmed','recovery_cooldown','definitive_dispatch_failure','dispatch_error_requires_review','scheduling_intent_too_old'].includes(disposition)) {
+      try {
+        const [task] = await tasks.getTask({name:op.taskName},{timeout:5000,retry:null});
+        if (task?.name !== op.taskName) return {reason:'task_lookup_unknown',diagnostic:pdfHealthDiagnostic_('task_lookup_unknown',j,t,jobId,now)};
+        // A present task is not evidence that dispatch is progressing.
+        reason = 'overdue_task_present';
+      } catch (e) {
+        if (Number(e?.code) !== 5) return {reason:'task_lookup_unknown',diagnostic:pdfHealthDiagnostic_('task_lookup_unknown',j,t,jobId,now)};
+        reason = 'overdue_task_missing';
+      }
+    } else reason = disposition;
+  }
+  // Recheck both snapshots after observation; no job or ticket locks are acquired.
+  const [freshJob,freshTicket] = await Promise.all([jobRef.get(),ticketRef.get()]);
+  if (pdfAdminHash_(pdfAdminCanonical_([freshJob.val(),freshTicket.val()])) !== fingerprint) return {reason:'changed_during_check'};
+  return {reason,fingerprint,diagnostic:pdfHealthDiagnostic_(reason,j,t,jobId,now)};
+}
+
+// G.6.3 — operator-only diagnostic notifications. Independent of recovery.
+const PDF_HEALTH_EMAIL_RETRY_MS_ = 15 * 60 * 1000;
+const PDF_HEALTH_EMAIL_MAX_ATTEMPTS_ = 3;
+function pdfHealthEmailIdentity_(d) {
+  return pdfAdminHash_(pdfAdminCanonical_([d.reason, [...(d.failedChecks || [])].sort(),
+    d.ticketId, d.renderer, d.requestedCount, d.recordedDoneCount, d.recordedErrorCount]));
+}
+function pdfHealthEmailHtml_(d, firstAt, at) {
+  const fields = [['Project',d.project],['Job ID',d.jobId],['Ticket ID',d.ticketId],
+    ['Renderer',d.renderer],['Classification',d.reason],['Failed checks',(d.failedChecks||[]).join(', ') || 'Not isolated'],
+    ['Requested PDFs',d.requestedCount],['Recorded completed',d.recordedDoneCount],
+    ['Recorded errors',d.recordedErrorCount],['Recorded outstanding',d.recordedOutstandingCount],
+    ['First observed (UTC)',new Date(firstAt).toISOString()],['Confirmed (UTC)',new Date(at).toISOString()],
+    ['Job path',d.rtdbPath],['Ticket path',d.ticketId ? `/tickets/${d.ticketId}` : 'Unknown']];
+  return `<h2>MSI PDF job requires administrative review</h2><table cellpadding="5" border="1">${fields.map(([k,v])=>`<tr><th align="left">${escHtml_(k)}</th><td>${escHtml_(v ?? 'Unknown')}</td></tr>`).join('')}</table>`+
+    `<p><strong>Problem:</strong> ${escHtml_(d.problem)}</p><p><strong>Corrective action:</strong> ${escHtml_(d.action)}</p>`+
+    `<p><strong>Safety:</strong> ${escHtml_(d.safety)}</p><p>Counts are RTDB records, not independently verified Drive inventory. No recovery has been authorized.</p>`+
+    `<p><a href="https://console.firebase.google.com/project/${escHtml_(d.project)}/database">Open Firebase database</a></p>`;
+}
+async function pdfHealthNotify_(d, firstAt, at) {
+  const key=pdfHealthEmailIdentity_(d);
+  const ref=admin.database().ref(`pdfJobHealthMonitoring/notifications/${d.jobId}`);
+  const attemptId=require('crypto').randomBytes(16).toString('hex');
+  const now=Date.now();
+  const claim=await ref.transaction(cur=>{
+    const same=cur?.identity===key;
+    // Never automatically replay an ambiguous send, including after a crash.
+    if (['sending','delivery_uncertain'].includes(cur?.state)) return;
+    if (same && (cur.state==='sent'||cur.state==='retry_exhausted')) return;
+    if (same && cur.state==='retryable' && now<Number(cur.nextAttemptAt||0)) return;
+    const attempts=same ? Number(cur.attempts||0)+1 : 1;
+    if (attempts>PDF_HEALTH_EMAIL_MAX_ATTEMPTS_) return;
+    return {identity:key,state:'sending',attemptId,attempts,startedAt:now,reason:d.reason};
+  });
+  if (!claim.committed) {
+    const existing=(await ref.get()).val();
+    if (['sending','delivery_uncertain'].includes(existing?.state)) return 'review_existing';
+    return 'suppressed';
+  }
+  const attempts=claim.snapshot.val().attempts;
+  let outcome;
+  try {
+    const result=await sendSupportEmail({to:process.env.PDF_HEALTH_EMAIL_TO,
+      subject:`[MSI ${firebaseProjectId==='myspecialinvitation-dev'?'DEV':'PROD'} PDF health] ${d.jobId} — ${d.reason}`,
+      html:pdfHealthEmailHtml_(d,firstAt,at)});
+    outcome=result?.data?.id ? {state:'sent',sentAt:Date.now(),messageId:result.data.id} : {state:'delivery_uncertain'};
+  } catch(e) {
+    // Only explicit Gmail rate-limit rejection is automatically retried.
+    // Timeout, transport failure, or any other error may have an uncertain outcome.
+    const status=Number(e?.response?.status||0);
+    outcome=status===429 ? (attempts<PDF_HEALTH_EMAIL_MAX_ATTEMPTS_ ?
+      {state:'retryable',nextAttemptAt:Date.now()+PDF_HEALTH_EMAIL_RETRY_MS_} : {state:'retry_exhausted'}) : {state:'delivery_uncertain'};
+    outcome.httpStatus=status||null;
+  }
+  const finishedAt=Date.now();
+  // RTDB may initially invoke a transaction with an empty local cache.
+  // Return the unchanged value on mismatch to allow server comparison/retry;
+  // never overwrite a different attempt, and verify the committed snapshot.
+  try {
+    const saved=await ref.transaction(cur=>{
+      if (cur?.attemptId!==attemptId || cur.state!=='sending') return cur;
+      return {...cur,...outcome,finishedAt};
+    }, undefined, false);
+    const v=saved.snapshot.val();
+    if (!saved.committed || v?.attemptId!==attemptId || v.state!==outcome.state ||
+        v.finishedAt!==finishedAt || (outcome.state==='sent' && v.messageId!==outcome.messageId)) {
+      throw new Error('PDF health notification outcome persistence unconfirmed');
+    }
+  } catch (_) {
+    console.error('[PDF health G.6.3] notification outcome persistence unconfirmed', {
+      jobId:d.jobId,attemptId,observedOutcome:outcome.state,messageId:outcome.messageId||null
+    });
+    return 'persistence_unconfirmed';
+  }
+  if (outcome.state!=='sent') console.error('[PDF health G.6.3] notification requires review',{jobId:d.jobId,state:outcome.state,httpStatus:outcome.httpStatus||null});
+  return outcome.state;
+}
+async function pdfHealthDeliverNotifications_(candidates) {
+  const report={enabled:process.env.PDF_HEALTH_EMAIL_ENABLED==='true',sent:0,suppressed:0,requiresReview:0,deferred:0};
+  if (!report.enabled) return report;
+  const recipient=String(process.env.PDF_HEALTH_EMAIL_TO||'');
+  if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(recipient)) throw new Error('PDF health email recipient configuration invalid');
+  const start=Date.now();
+  let attempted=0;
+  for (const c of candidates) {
+    if (attempted>=2 || Date.now()-start>20_000) {report.deferred++;continue;}
+    // Revalidate the incident immediately before sending, not just at scan time.
+    const fresh=await pdfHealthInspectJob_(c.d.jobId,Date.now());
+    if (fresh.fingerprint!==c.fingerprint || fresh.reason!==c.d.reason || !fresh.diagnostic) {report.deferred++;continue;}
+    const result=await pdfHealthNotify_(fresh.diagnostic,c.firstAt,Date.now());
+    if (result==='suppressed') report.suppressed++;
+    else {attempted++; if(result==='sent') report.sent++; else report.requiresReview++;}
+  }
+  return report;
+}
+
+async function runPdfJobHealthMonitor_() {
+  if (!pdfRecoveryProjectAllowed_()) throw new Error('PDF health monitor project mismatch');
+  const db = admin.database();
+  const ref = db.ref('pdfJobHealthMonitoring/runtime');
+  const start = Date.now();
+  const previous = (await ref.get()).val() || {};
+  const cursors = {...(previous.cursors || {})};
+  const observations = Object.assign(Object.create(null), Object.fromEntries(Object.entries(previous.observations || {}).filter(([,v])=>Number(v?.lastAt)>start-24*60*60*1000)));
+  const report = {inspected:0, alerts:0, outcomes:{}, partial:false};
+  const notificationCandidates=[];
+  const states = PDF_RECOVERY_ACTIVE_STATES_;
+  const first = Number.isInteger(previous.nextState) && previous.nextState >= 0 && previous.nextState < states.length ? previous.nextState : 0;
+  let nextState = first;
+  for (let i=0;i<states.length;i++) {
+    if (Date.now()-start > 75_000) {report.partial=true;break;}
+    const state = states[nextState];
+    let q = db.ref('pdfJobs').orderByChild('status');
+    q = pdfRecoverySafeKey_(cursors[state]) ? q.startAfter(state,cursors[state]) : q.startAt(state);
+    const snap = await q.endAt(state).limitToFirst(PDF_HEALTH_PAGE_SIZE_).get();
+    const keys=[]; snap.forEach(child=>{keys.push(child.key);return false;});
+    let processed=0;
+    for (const jobId of keys) {
+      if (Date.now()-start > 75_000) {report.partial=true;break;}
+      if (!pdfRecoverySafeKey_(jobId)) {cursors[state]=jobId;processed++;continue;}
+      const at = Date.now();
+      let result;
+      try {result=await pdfHealthInspectJob_(jobId,at);}
+      catch (_) {result={reason:'inspection_failed'};}
+      report.inspected++;
+      report.outcomes[result.reason]=(report.outcomes[result.reason]||0)+1;
+      if (result.fingerprint) {
+        const prior=Object.prototype.hasOwnProperty.call(observations,jobId) ? observations[jobId] : null;
+        const same=prior?.fingerprint===result.fingerprint && prior?.reason===result.reason;
+        const firstAt=same ? prior.firstAt : at;
+        observations[jobId]={fingerprint:result.fingerprint,reason:result.reason,firstAt,lastAt:at,diagnostic:result.diagnostic};
+        if (same && at-firstAt>=PDF_HEALTH_CONFIRM_MS_) {
+          report.alerts++;
+          notificationCandidates.push({d:result.diagnostic,firstAt,fingerprint:result.fingerprint});
+          console.warn('[PDF health G.6] persistent job review', {...result.diagnostic, firstObservedAt:firstAt, confirmedAt:at});
+        }
+      } else {
+        delete observations[jobId];
+        if (['inspection_failed','task_lookup_unknown','invalid_ticket_id'].includes(result.reason)) console.warn('[PDF health G.6] inspection unavailable',result.diagnostic||pdfHealthDiagnostic_(result.reason,null,null,jobId,at));
+      }
+      cursors[state]=jobId;processed++;
+    }
+    if (processed===keys.length && keys.length<PDF_HEALTH_PAGE_SIZE_) delete cursors[state];
+    if (processed<keys.length) break;
+    nextState=(nextState+1)%states.length;
+  }
+  if (!report.partial && nextState===first) nextState=(first+1)%states.length;
+  const retained=Object.entries(observations).sort((a,b)=>b[1].lastAt-a[1].lastAt);
+  report.observationCapacityExceeded=retained.length>PDF_HEALTH_MAX_OBSERVATIONS_;
+  if (report.observationCapacityExceeded) console.warn('[PDF health G.6] observation capacity exceeded');
+  await ref.set({cursors,nextState,observations:Object.fromEntries(retained.slice(0,PDF_HEALTH_MAX_OBSERVATIONS_)),lastRunAt:Date.now(),lastReport:report});
+  console.log('[PDF health G.6] sweep complete',report);
+  // Preserve the completed sweep even if email delivery fails.
+  const delivery=Date.now()-start>65_000 ? {enabled:process.env.PDF_HEALTH_EMAIL_ENABLED==='true',deferred:notificationCandidates.length,reason:'sweep_time_budget'} : await pdfHealthDeliverNotifications_(notificationCandidates);
+  await db.ref('pdfJobHealthMonitoring/notificationRuntime').set({...delivery,lastRunAt:Date.now()});
+  console.log('[PDF health G.6.3] notification sweep complete',delivery);
+}
+
+exports.monitorPdfJobHealthV2 = onRetentionSchedule({
+  region: REGION, schedule:'every 5 minutes', timeZone:'Etc/UTC',
+  timeoutSeconds:180, memory:'512MiB', maxInstances:1, concurrency:1, retryCount:0,
+}, async () => { await runPdfJobHealthMonitor_(); });
+// ================= END MSI PDF Package G.6 =================
+
+
+// ================= MSI PDF Package G.7 — read-only renderer capacity =================
+function pdfCapacityThresholds_() {
+  const warning=Number(process.env.PDF_CAPACITY_WARNING_PERCENT || 80);
+  const critical=Number(process.env.PDF_CAPACITY_CRITICAL_PERCENT || 95);
+  if (!(warning>0 && warning<critical && critical<100)) throw new Error('Invalid PDF capacity thresholds');
+  return {warning,critical};
+}
+function pdfCapacityClassify_(rid, config, quota, now, thresholds, env) {
+  const r=config||{}, q=quota||{};
+  const enabled=typeof r.enabled==='boolean'?r.enabled:typeof r.enable==='boolean'?r.enable:rid==='gasA'||String(env.GAS_B_ENABLED||'').toLowerCase()==='true';
+  const a=String(env.PDF_OVERLAY_RENDERER_URL_A||env.PDF_OVERLAY_RENDERER_URL||'').trim();
+  const b=String(env.PDF_OVERLAY_RENDERER_URL_B||env.PDF_OVERLAY_RENDERER_URL||'').trim();
+  const endpointConfigured=!!(String(r.endpointUrl||'').trim()||(rid==='gasA'?a:b));
+  const cap=Number(q.softCap||env.GAS_SOFTCAP||1300), used=Number(q.used||0), reset=Number(q.nextResetAt||0);
+  const out={renderer:rid,enabled,endpointConfigured,softCap:Number.isFinite(cap)?cap:null,recordedUsed:Number.isFinite(used)?used:null,nextResetAt:Number.isFinite(reset)?reset:null,remaining:null,percent:null,condition:'healthy',severity:'INFO'};
+  const mark=(condition,severity)=>Object.assign(out,{condition,severity});
+  if(!enabled) return mark('disabled','INFO');
+  if(!endpointConfigured) return mark('endpoint_missing','ERROR');
+  if(!Number.isFinite(cap)||cap<=0||!Number.isFinite(used)||used<0||!Number.isFinite(reset)||reset<0) return mark('quota_invalid','ERROR');
+  if(!quota||(!q.windowStartAt&&!used&&!reset)) return mark('window_uninitialized','INFO');
+  if(!reset||!Number.isFinite(Number(q.windowStartAt))||Number(q.windowStartAt)<=0||reset<=Number(q.windowStartAt)) return mark('quota_window_invalid','ERROR');
+  if(now>reset) return mark('window_expired_lazy_reset','INFO');
+  out.remaining=Math.max(0,cap-used); out.percent=Math.round(10000*used/cap)/100;
+  if(used>=cap) return mark('quota_exhausted','CRITICAL');
+  if(100*used/cap>=thresholds.critical) return mark('quota_critical','CRITICAL');
+  if(100*used/cap>=thresholds.warning) return mark('quota_warning','WARNING');
+  return out;
+}
+// G.7.2 — independent operator notification ledger. Never write renderer/quota state.
+function pdfCapacityIdentity_(scope,c,renderers) {
+  const ids=scope==='fleet'?['gasA','gasB']:[scope];
+  const quotaCondition=['quota_warning','quota_critical','quota_exhausted','all_configured_renderers_exhausted'].includes(c.condition);
+  return pdfAdminHash_(pdfAdminCanonical_([scope,c.condition,c.severity,ids.map(id=>{
+    const r=renderers[id]; return [id,r.enabled,r.endpointConfigured,quotaCondition&&r.enabled&&r.endpointConfigured?r.nextResetAt:null];
+  })]));
+}
+function pdfCapacityConditions_(renderers) {
+  const usable=Object.values(renderers).filter(r=>r.enabled&&r.endpointConfigured);
+  const conditions={};
+  for(const [id,r] of Object.entries(renderers)) conditions[id]={condition:r.condition,severity:r.severity};
+  conditions.fleet=!usable.length?{condition:'no_configured_enabled_renderer',severity:'CRITICAL'}:usable.every(r=>r.condition==='quota_exhausted')?{condition:'all_configured_renderers_exhausted',severity:'CRITICAL'}:{condition:'configured_renderer_available',severity:'INFO'};
+  return conditions;
+}
+function pdfCapacityEmailHtml_(scope,c,renderers,firstAt,now,thresholds) {
+  const actions={quota_warning:'Review expected demand and the next reset; consider planned capacity redistribution only after verifying renderer readiness.',quota_critical:'Review pending orders and remaining capacity promptly; verify renderer readiness and deferred processing.',quota_exhausted:'Verify the reset time and deferred jobs. Do not reset counters or bypass the internal quota.',endpoint_missing:'Verify the enabled renderer endpoint configuration against its approved deployment.',quota_invalid:'Inspect quota values and configured defaults; reconcile them against actual token accounting.',quota_window_invalid:'Inspect window start and reset timestamps against token accounting.',no_configured_enabled_renderer:'Verify intended enable flags and approved endpoint configuration before restoring a renderer.',all_configured_renderers_exhausted:'Review deferred orders and reset times for both enabled renderers. Do not bypass quota limits.'};
+  const rows=[['Project',firebaseProjectId],['Scope',scope],['Severity',c.severity],['Condition',c.condition],['First observed UTC',new Date(firstAt).toISOString()],['Confirmed UTC',new Date(now).toISOString()],['Warning / critical thresholds',`${thresholds.warning}% / ${thresholds.critical}%`]];
+  for(const id of scope==='fleet'?['gasA','gasB']:[scope]) {
+    const r=renderers[id]; rows.push([`${id} enabled`,r.enabled],[`${id} endpoint configured`,r.endpointConfigured],[`${id} condition`,r.condition],[`${id} internal soft cap`,r.softCap],[`${id} recorded token grants`,r.recordedUsed],[`${id} active-window remaining`,r.remaining],[`${id} active-window utilization %`,r.percent],[`${id} next reset UTC`,r.nextResetAt>0&&r.nextResetAt<=8640000000000000?new Date(r.nextResetAt).toISOString():null]);
+  }
+  return `<h2>MSI PDF renderer capacity requires review</h2><table cellpadding="5" border="1">${rows.map(([k,v])=>`<tr><th align="left">${escHtml_(k)}</th><td>${escHtml_(String(v??'Not established'))}</td></tr>`).join('')}</table>`+
+    `<p><strong>Corrective action:</strong> ${escHtml_(actions[c.condition]||'Inspect the renderer configuration and quota records.')}</p><p><strong>Safety:</strong> Do not reset quota counters, enable renderers, regenerate PDFs or dispatch tasks automatically.</p><p>MSI internal token grants are not Google service quotas or verified PDF counts. Endpoint responsiveness and outstanding demand are not verified.</p><p>Inspect /pdfRenderers and /quota/renderers in <a href="https://console.firebase.google.com/project/${escHtml_(firebaseProjectId)}/database">Firebase</a>.</p>`;
+}
+async function pdfCapacityNotify_(scope,c,renderers,firstAt,thresholds,key,htmlOverride) {
+  const ref=admin.database().ref(`pdfRendererCapacityMonitoring/notifications/${scope}`),now=Date.now();
+  const attemptId=require('crypto').randomBytes(16).toString('hex');
+  const claim=await ref.transaction(cur=>{
+    const same=cur?.identity===key;
+    if(['sending','delivery_uncertain'].includes(cur?.state)) return cur;
+    if(same&&['sent','retry_exhausted'].includes(cur.state)) return cur;
+    if(same&&cur.state==='retryable'&&now<Number(cur.nextAttemptAt||0)) return cur;
+    const attempts=same?Number(cur.attempts||0)+1:1;
+    if(attempts>PDF_HEALTH_EMAIL_MAX_ATTEMPTS_) return cur;
+    return {identity:key,state:'sending',attemptId,attempts,startedAt:now,condition:c.condition,severity:c.severity};
+  },undefined,false);
+  const v=claim.snapshot.val();
+  if(!claim.committed||v?.attemptId!==attemptId||v.state!=='sending') return ['sending','delivery_uncertain','retry_exhausted'].includes(v?.state)?'review':'suppressed';
+  let outcome;
+  try {
+    const result=await sendSupportEmail({to:process.env.PDF_HEALTH_EMAIL_TO,subject:`[MSI ${firebaseProjectId==='myspecialinvitation-dev'?'DEV':'PROD'} PDF capacity] ${c.severity} ${scope} — ${c.condition}`,html:htmlOverride||pdfCapacityEmailHtml_(scope,c,renderers,firstAt,Date.now(),thresholds)});
+    outcome=result?.data?.id?{state:'sent',sentAt:Date.now(),messageId:result.data.id}:{state:'delivery_uncertain'};
+  } catch(e) {
+    const status=Number(e?.response?.status||0);
+    outcome=status===429?(v.attempts<PDF_HEALTH_EMAIL_MAX_ATTEMPTS_?{state:'retryable',nextAttemptAt:Date.now()+PDF_HEALTH_EMAIL_RETRY_MS_}:{state:'retry_exhausted'}):{state:'delivery_uncertain'};
+    outcome.httpStatus=status||null;
+  }
+  const finishedAt=Date.now();
+  try {
+    const saved=await ref.transaction(cur=>cur?.attemptId===attemptId&&cur.state==='sending'?{...cur,...outcome,finishedAt}:cur,undefined,false);
+    const x=saved.snapshot.val();
+    if(!saved.committed||x?.attemptId!==attemptId||x.state!==outcome.state||x.finishedAt!==finishedAt||(outcome.state==='sent'&&x.messageId!==outcome.messageId)) throw new Error('Capacity notification outcome persistence unconfirmed');
+  } catch(_) {console.error('[PDF capacity G.7.2] notification outcome persistence unconfirmed',{scope,attemptId,observedOutcome:outcome.state,messageId:outcome.messageId||null});return 'review';}
+  if(outcome.state!=='sent') console.error('[PDF capacity G.7.2] notification requires review',{scope,state:outcome.state,httpStatus:outcome.httpStatus||null});
+  return outcome.state;
+}
+async function pdfCapacityDeliver_(observations,renderers,thresholds) {
+  const report={enabled:process.env.PDF_CAPACITY_EMAIL_ENABLED==='true',sent:0,suppressed:0,requiresReview:0,deferred:0};
+  if(!report.enabled) return report;
+  if(!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(String(process.env.PDF_HEALTH_EMAIL_TO||''))) throw new Error('PDF capacity email recipient configuration invalid');
+  const db=admin.database(),start=Date.now();
+  // Three fixed scopes; rotate priority across sweeps if necessary by processing all three within the time budget.
+  for(const scope of ['fleet','gasA','gasB']) {
+    const c=observations[scope]; if(!c.confirmed) continue;
+    if(Date.now()-start>30000){report.deferred++;continue;}
+    try {
+      const [cs,qs]=await Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get()]);
+      const config=cs.val()||{},quota=qs.val()||{},fresh={};
+      for(const id of ['gasA','gasB']) fresh[id]=pdfCapacityClassify_(id,config[id],quota[id],Date.now(),thresholds,process.env);
+      const condition=pdfCapacityConditions_(fresh)[scope],key=pdfCapacityIdentity_(scope,condition,fresh);
+      if(key!==c.identity){report.deferred++;continue;}
+      const result=await pdfCapacityNotify_(scope,condition,fresh,c.firstAt,thresholds,pdfAdminHash_(pdfAdminCanonical_([key,c.firstAt])));
+      if(result==='sent')report.sent++;else if(result==='suppressed')report.suppressed++;else if(result==='retryable')report.deferred++;else report.requiresReview++;
+    } catch(e){report.requiresReview++;console.error('[PDF capacity G.7.2] notification processing failed',{scope,errorCode:String(e?.code||'unknown')});}
+  }
+  return report;
+}
+// G.7.3 — bounded, read-only demand estimate. No recovery, task, or quota writes.
+const PDF_CAPACITY_DEMAND_PAGE_=25;
+const PDF_CAPACITY_DEMAND_BUDGET_MS_=25000;
+function pdfCapacityDemandJob_(jobId,j,t,now) {
+  const validCounts=Number.isSafeInteger(j?.requestedCount)&&j.requestedCount>0&&Number.isSafeInteger(j.doneCount)&&j.doneCount>=0&&j.doneCount<=j.requestedCount&&Number.isSafeInteger(j.errorCount)&&j.errorCount>=0&&j.doneCount+j.errorCount<=j.requestedCount;
+  const outstanding=validCounts?j.requestedCount-j.doneCount:null;
+  const renderer=['gasA','gasB'].includes(j?.rendererId)?j.rendererId:'unassigned';
+  const result=(kind,reason)=>({kind,reason,renderer,outstanding});
+  if(!j||!PDF_RECOVERY_ACTIVE_STATES_.includes(j.status)||j.mode==='failed')return result('excluded','inactive');
+  if(j.testOnly===true)return result('excluded','synthetic_test');
+  if(!pdfRecoverySafeKey_(jobId)||!pdfRecoverySafeKey_(j.ticketId))return result('review','invalid_identity');
+  if(!t)return result('review','ticket_missing');
+  if(t.pdf?.latestJobId&&t.pdf.latestJobId!==jobId)return result('excluded','superseded_job');
+  if(t.access?.isDeleted===true)return result('excluded','ticket_deleted');
+  const expires=Number(t.access?.expiresAt||0);
+  if(Number.isFinite(expires)&&expires>0&&expires<=now)return result('excluded','ticket_expired');
+  if(t.pdf?.artifactsConfirmed===true&&t.pdf?.status==='ready')return result('excluded','artifacts_already_confirmed');
+  if(!pdfRecoveryTicketScope_(t,j,jobId,now))return result('review','ticket_scope_requires_review');
+  if(!validCounts||renderer==='unassigned'||!pdfDurableCheckpointValid_(j))return result('review','checkpoint_requires_review');
+  if(j.errorCount>0)return result('review','recorded_errors_require_review');
+  if(Number(j.lock?.expiresAt||0)>now||Number(t.pdfStartLease?.expiresAt||0)>now)return result('review','execution_or_start_in_progress');
+  const disposition=classifyPdfRecoveryJob_(j,now);
+  // Even a confirmed checkpoint does not establish Drive inventory or task delivery.
+  if(!['scheduled','verify_confirmed','recovery_cooldown','recover'].includes(disposition)||!['pending','confirmed'].includes(j.scheduling?.state))return result('review','scheduling_or_execution_requires_review');
+  if(!outstanding)return result('excluded','no_recorded_outstanding');
+  return result('eligible','eligible_recorded_outstanding');
+}
+function pdfCapacityDemandRead_(promise,deadline) {
+  const remaining=deadline-Date.now();
+  if(remaining<=0){Promise.resolve(promise).catch(()=>{});return Promise.reject(new Error('Demand scan time budget'));}
+  let timer;
+  return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Demand scan time budget')),remaining);})]).finally(()=>clearTimeout(timer));
+}
+async function pdfCapacityScanDemand_(db) {
+  const startedAt=Date.now(),deadline=startedAt+PDF_CAPACITY_DEMAND_BUDGET_MS_;
+  const out={scanStartedAt:startedAt,scanFinishedAt:startedAt,coverageComplete:true,scannedJobs:0,eligibleJobs:0,eligibleRecordedOutstanding:0,reviewJobs:0,reviewRecordedOutstanding:0,reviewUnknownCounts:0,excludedJobs:0,readErrors:0,truncatedStates:[],unscannedStates:[],outcomes:{},byRenderer:{gasA:{eligibleJobs:0,eligibleRecordedOutstanding:0,reviewJobs:0,reviewRecordedOutstanding:0,reviewUnknownCounts:0},gasB:{eligibleJobs:0,eligibleRecordedOutstanding:0,reviewJobs:0,reviewRecordedOutstanding:0,reviewUnknownCounts:0},unassigned:{eligibleJobs:0,eligibleRecordedOutstanding:0,reviewJobs:0,reviewRecordedOutstanding:0,reviewUnknownCounts:0}},eligibleJobSamples:[],reviewJobSamples:[],snapshotAtomic:false,countsAreDriveVerified:false,maxJobsPerState:PDF_CAPACITY_DEMAND_PAGE_};
+  const seen=new Set(),eligibleTickets=new Set();
+  function record(jobId,r){
+    out.scannedJobs++;out.outcomes[r.reason]=(out.outcomes[r.reason]||0)+1;
+    const group=out.byRenderer[r.renderer];
+    if(r.kind==='eligible'){
+      out.eligibleJobs++;out.eligibleRecordedOutstanding+=r.outstanding;group.eligibleJobs++;group.eligibleRecordedOutstanding+=r.outstanding;
+      if(out.eligibleJobSamples.length<10)out.eligibleJobSamples.push({jobId,renderer:r.renderer,recordedOutstanding:r.outstanding});
+    }else if(r.kind==='review'){
+      out.reviewJobs++;group.reviewJobs++;
+      if(r.outstanding===null){out.reviewUnknownCounts++;group.reviewUnknownCounts++;}
+      else{out.reviewRecordedOutstanding+=r.outstanding;group.reviewRecordedOutstanding+=r.outstanding;}
+      if(out.reviewJobSamples.length<10)out.reviewJobSamples.push({jobId,renderer:r.renderer,reason:r.reason});
+    }else out.excludedJobs++;
+  }
+  for(const state of PDF_RECOVERY_ACTIVE_STATES_){
+    if(Date.now()>=deadline){out.coverageComplete=false;out.unscannedStates.push(state);continue;}
+    let rows=[];
+    try{
+      const snap=await pdfCapacityDemandRead_(db.ref('pdfJobs').orderByChild('status').equalTo(state).limitToFirst(PDF_CAPACITY_DEMAND_PAGE_+1).get(),deadline);
+      snap.forEach(child=>{rows.push({id:child.key,job:child.val()});return false;});
+    }catch(_){out.readErrors++;out.coverageComplete=false;out.unscannedStates.push(state);continue;}
+    if(rows.length>PDF_CAPACITY_DEMAND_PAGE_){out.coverageComplete=false;out.truncatedStates.push(state);rows=rows.slice(0,PDF_CAPACITY_DEMAND_PAGE_);}
+    for(let i=0;i<rows.length;i+=5){
+      if(Date.now()>=deadline){out.coverageComplete=false;out.unscannedStates.push(state);break;}
+      const batch=rows.slice(i,i+5).filter(x=>{if(seen.has(x.id)){out.coverageComplete=false;return false;}seen.add(x.id);return true;});
+      const checked=await Promise.all(batch.map(async({id,job})=>{
+        let ticket=null,failed=false;
+        if(job?.testOnly!==true&&pdfRecoverySafeKey_(job?.ticketId)&&pdfRecoverySafeKey_(id)){
+          try{
+            ticket=(await pdfCapacityDemandRead_(db.ref(`tickets/${job.ticketId}`).get(),deadline)).val();
+            // A second job read reduces the risk of treating stale query results as current demand.
+            const fresh=(await pdfCapacityDemandRead_(db.ref(`pdfJobs/${id}`).get(),deadline)).val();
+            if(pdfAdminCanonical_(fresh)!==pdfAdminCanonical_(job))return {id,job,result:{...pdfCapacityDemandJob_(id,job,ticket,Date.now()),kind:'review',reason:'job_changed_during_scan'},incomplete:true};
+          }catch(_){failed=true;}
+        }
+        if(failed)return {id,job,result:{...pdfCapacityDemandJob_(id,job,null,Date.now()),kind:'review',reason:'inspection_unavailable'},incomplete:true,readError:true};
+        try{return {id,job,result:pdfCapacityDemandJob_(id,job,ticket,Date.now())};}
+        catch(_){return {id,job,result:{kind:'review',reason:'classification_failed',renderer:'unassigned',outstanding:null},incomplete:true};}
+      }));
+      for(const row of checked){
+        if(row.incomplete)out.coverageComplete=false;
+        if(row.readError)out.readErrors++;
+        if(row.result.kind==='eligible'){
+          if(eligibleTickets.has(row.job.ticketId)){out.coverageComplete=false;row.result={...row.result,kind:'review',reason:'duplicate_current_ticket_during_scan'};}
+          else eligibleTickets.add(row.job.ticketId);
+        }
+        record(row.id,row.result);
+      }
+    }
+  }
+  out.scanFinishedAt=Date.now();return out;
+}
+function pdfCapacityDemandAssess_(scan,renderers) {
+  const byRenderer={};let activeWindowRemaining=0,projectedResetCapacity=0,unknownCapacityRenderers=0;
+  for(const id of ['gasA','gasB']){
+    const r=renderers[id],d=scan.byRenderer[id];
+    let estimated=null,source='unknown';
+    if(!r.enabled||!r.endpointConfigured){estimated=0;source='not_configured_for_new_work';}
+    else if(Number.isSafeInteger(r.softCap)&&r.softCap>0&&Number.isSafeInteger(r.recordedUsed)&&r.recordedUsed>=0){
+      if(['healthy','quota_warning','quota_critical','quota_exhausted'].includes(r.condition)&&Number.isSafeInteger(r.remaining)&&r.remaining>=0){estimated=r.remaining;source='active_window';activeWindowRemaining+=estimated;}
+      else if(['window_expired_lazy_reset','window_uninitialized'].includes(r.condition)){estimated=r.softCap;source='projected_lazy_reset_or_initialization';projectedResetCapacity+=estimated;}
+    }
+    if(estimated===null)unknownCapacityRenderers++;
+    byRenderer[id]={...d,capacitySource:source,estimatedTokenGrants:estimated,estimatedDeficit:estimated===null?null:Math.max(0,d.eligibleRecordedOutstanding-estimated),nextResetAt:r.nextResetAt??null};
+  }
+  const estimatedFleetCapacity=unknownCapacityRenderers?null:activeWindowRemaining+projectedResetCapacity;
+  const estimatedFleetDeficit=estimatedFleetCapacity===null?null:Math.max(0,scan.eligibleRecordedOutstanding-estimatedFleetCapacity);
+  const affectedRenderers=Object.keys(byRenderer).filter(id=>byRenderer[id].estimatedDeficit>0);
+  byRenderer.unassigned={...scan.byRenderer.unassigned};
+  // Partial/non-atomic scans are advisory; do not emit shortage emails until complete coverage.
+  // Persistent incomplete coverage is itself an operator-visible monitoring warning.
+  const complete=scan.coverageComplete&&unknownCapacityRenderers===0;
+  let condition=unknownCapacityRenderers?'capacity_estimate_unavailable':'demand_scan_incomplete',severity='WARNING';
+  if(complete&&estimatedFleetDeficit>0){condition='fleet_demand_exceeds_estimated_capacity';severity='WARNING';}
+  else if(complete&&affectedRenderers.length){condition='assigned_demand_exceeds_estimated_capacity';severity='WARNING';}
+  else if(complete&&scan.reviewJobs===0){condition='estimated_capacity_covers_scanned_demand';severity='INFO';}
+  else if(complete){condition='eligible_demand_covered_review_demand_unresolved';severity='INFO';}
+  return {...scan,byRenderer,activeWindowRemaining,projectedResetCapacity,unknownCapacityRenderers,estimatedFleetCapacity,estimatedFleetDeficit,affectedRenderers,condition,severity,capacityIsGuaranteed:false,planningBasis:'All scanned eligible recorded outstanding PDFs compared with nominal internal token grants; future resets, token refill, endpoint health and Drive inventory not verified.'};
+}
+function pdfCapacityDemandIdentity_(d,renderers){
+  return pdfAdminHash_(pdfAdminCanonical_(['demand',d.condition,d.severity,['demand_scan_incomplete','capacity_estimate_unavailable'].includes(d.condition)?[]:d.affectedRenderers,['gasA','gasB'].map(id=>[id,renderers[id].enabled,renderers[id].endpointConfigured,d.byRenderer[id].capacitySource,renderers[id].enabled&&renderers[id].endpointConfigured?renderers[id].nextResetAt:null])]));
+}
+function pdfCapacityDemandEmailHtml_(d,renderers,firstAt,now,thresholds){
+  const incomplete=['demand_scan_incomplete','capacity_estimate_unavailable'].includes(d.condition);
+  const heading=incomplete?'MSI PDF demand or capacity assessment incomplete':'MSI PDF outstanding demand exceeds estimated capacity';
+  const action=incomplete?'Inspect scan limits, read errors, changing jobs and invalid quota records. Establish full demand coverage and valid quota values before deciding whether capacity is adequate.':'Review current paid ticket/job scope, deferred execution times, renderer assignment, next quota resets and actual renderer readiness. Compare demand due before each reset with the remaining internal token budget. Verify Drive artifacts for uncertain outcomes separately. Do not assume unused fleet capacity can automatically be transferred to an assigned job.';
+  const rows=[['Project',firebaseProjectId],['Classification',d.condition],['Severity',d.severity],['First observed UTC',new Date(firstAt).toISOString()],['Confirmed UTC',new Date(now).toISOString()],['Scanned jobs',d.scannedJobs],['Complete bounded scan',d.coverageComplete],['Truncated states',d.truncatedStates.join(', ')||'None'],['Unscanned states',d.unscannedStates.join(', ')||'None'],['Read errors',d.readErrors],['Unknown-capacity renderers',d.unknownCapacityRenderers],['Eligible jobs',d.eligibleJobs],['Eligible recorded outstanding PDFs',d.eligibleRecordedOutstanding],['Jobs requiring review',d.reviewJobs],['Review jobs recorded outstanding (not included)',d.reviewRecordedOutstanding],['Review jobs with unknown counts',d.reviewUnknownCounts],['Active-window remaining internal grants',d.activeWindowRemaining],['Projected lazy reset / initial window grants',d.projectedResetCapacity],['Estimated fleet grants',d.estimatedFleetCapacity],['Estimated fleet deficit',d.estimatedFleetDeficit],['Affected assigned renderers',d.affectedRenderers.join(', ')||'None']];
+  for(const id of ['gasA','gasB']){const r=d.byRenderer[id];rows.push([`${id} eligible recorded outstanding`,r.eligibleRecordedOutstanding],[`${id} estimated grants`,r.estimatedTokenGrants],[`${id} estimated deficit`,r.estimatedDeficit],[`${id} capacity basis`,r.capacitySource],[`${id} next recorded reset UTC`,r.nextResetAt>0&&r.nextResetAt<=8640000000000000?new Date(r.nextResetAt).toISOString():null]);}
+  const samples=d.eligibleJobSamples.map(x=>`${x.jobId} (${x.renderer}, ${x.recordedOutstanding} recorded outstanding)`).join('; ');
+  return `<h2>${escHtml_(heading)}</h2><table cellpadding="5" border="1">${rows.map(([k,v])=>`<tr><th align="left">${escHtml_(k)}</th><td>${escHtml_(String(v??'Not established'))}</td></tr>`).join('')}</table><p><strong>Eligible job samples:</strong> ${escHtml_(samples||'None')}</p><p><strong>Corrective action:</strong> ${escHtml_(action)}</p><p><strong>Safety:</strong> Do not change quota counters, renderer assignments, payment, job locks or dispatch tasks based solely on this estimate.</p><p>${escHtml_(d.planningBasis)} This is a planning warning, not a confirmed inability to fulfill an order. The scan is not an atomic database snapshot.</p><p>Inspect /pdfRendererCapacityMonitoring/demandRuntime, /pdfJobs, /pdfRenderers and /quota/renderers in <a href="https://console.firebase.google.com/project/${escHtml_(firebaseProjectId)}/database">Firebase</a>.</p>`;
+}
+async function pdfCapacityDemandDeliver_(db,observation,thresholds,sweepStartedAt){
+  const report={enabled:process.env.PDF_CAPACITY_EMAIL_ENABLED==='true',sent:0,suppressed:0,requiresReview:0,deferred:0};
+  if(!report.enabled||!observation.confirmed)return report;
+  try{
+    if(!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(String(process.env.PDF_HEALTH_EMAIL_TO||'')))throw new Error('Invalid capacity email recipient');
+    const key=pdfAdminHash_(pdfAdminCanonical_([observation.identity,observation.firstAt]));
+    const previous=(await db.ref('pdfRendererCapacityMonitoring/notifications/demand').get()).val();
+    if(['sending','delivery_uncertain'].includes(previous?.state)){report.requiresReview++;return report;}
+    if(previous?.identity===key&&previous.state==='sent'){report.suppressed++;return report;}
+    if(previous?.identity===key&&previous.state==='retry_exhausted'){report.requiresReview++;return report;}
+    if(previous?.identity===key&&previous.state==='retryable'&&Date.now()<Number(previous.nextAttemptAt||0)){report.deferred++;return report;}
+    if(Date.now()-sweepStartedAt>90000){report.deferred++;return report;}
+    const scan=await pdfCapacityScanDemand_(db);
+    const [cs,qs]=await Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get()]);
+    const config=cs.val()||{},quota=qs.val()||{},fresh={};
+    for(const id of ['gasA','gasB'])fresh[id]=pdfCapacityClassify_(id,config[id],quota[id],Date.now(),thresholds,process.env);
+    const checked=pdfCapacityDemandAssess_(scan,fresh);
+    if(checked.severity==='INFO'||pdfCapacityDemandIdentity_(checked,fresh)!==observation.identity){report.deferred++;return report;}
+    const result=await pdfCapacityNotify_('demand',checked,fresh,observation.firstAt,thresholds,key,pdfCapacityDemandEmailHtml_(checked,fresh,observation.firstAt,Date.now(),thresholds));
+    if(result==='sent')report.sent++;else if(result==='suppressed')report.suppressed++;else if(result==='retryable')report.deferred++;else report.requiresReview++;
+  }catch(e){report.requiresReview++;console.error('[PDF capacity G.7.3] demand notification processing failed',{errorCode:String(e?.code||'unknown')});}
+  return report;
+}
+
+async function runPdfRendererCapacityMonitor_() {
+  if(!pdfRecoveryProjectAllowed_()) throw new Error('PDF capacity monitor project mismatch');
+  const db=admin.database(), ref=db.ref('pdfRendererCapacityMonitoring/runtime'), now=Date.now();
+  const thresholds=pdfCapacityThresholds_();
+  const [configSnap,quotaSnap,priorSnap]=await Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get(),ref.get()]);
+  const config=configSnap.val()||{}, quota=quotaSnap.val()||{}, prior=priorSnap.val()||{};
+  const renderers={};
+  for(const rid of ['gasA','gasB']) renderers[rid]=pdfCapacityClassify_(rid,config[rid],quota[rid],now,thresholds,process.env);
+  const usable=Object.values(renderers).filter(r=>r.enabled&&r.endpointConfigured);
+  const conditions=pdfCapacityConditions_(renderers);
+  const observations={};
+  for(const [key,c] of Object.entries(conditions)) {
+    const old=prior.observations?.[key];
+    const identity=pdfCapacityIdentity_(key,c,renderers);
+    const same=old?.identity===identity&&Number.isFinite(old.firstAt);
+    const firstAt=same?old.firstAt:now;
+    const confirmed=c.severity!=='INFO'&&same&&now-firstAt>=300000;
+    observations[key]={...c,identity,firstAt,lastAt:now,confirmed};
+    if(confirmed) console.warn('[PDF capacity G.7] persistent capacity review',{project:firebaseProjectId,scope:key,...c,rendererState:key==='fleet'?renderers:renderers[key],action:'Review configured renderer availability and internal quota window; do not reset counters or enable renderers automatically.'});
+  }
+  await ref.set({lastRunAt:now,thresholds,renderers,observations,configuredEnabledCount:usable.length,quotaType:'MSI internal token grants; not Google service quota',endpointHealthVerified:false});
+  console.log('[PDF capacity G.7] sweep complete',{configuredEnabledCount:usable.length,conditions});
+  const delivery=await pdfCapacityDeliver_(observations,renderers,thresholds);
+  await db.ref('pdfRendererCapacityMonitoring/notificationRuntime').set({...delivery,lastRunAt:Date.now()});
+  console.log('[PDF capacity G.7.2] notification sweep complete',delivery);
+  // Demand uses a separate runtime record so a failed scan cannot erase the quota report.
+  const demandRef=db.ref('pdfRendererCapacityMonitoring/demandRuntime');
+  try {
+    if(Date.now()-now>90000)throw new Error('Demand sweep time budget');
+    const [scan,demandPrior]=await Promise.all([pdfCapacityScanDemand_(db),demandRef.get()]);
+    const [cs,qs]=await Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get()]);
+    const currentConfig=cs.val()||{},currentQuota=qs.val()||{},currentRenderers={};
+    for(const id of ['gasA','gasB'])currentRenderers[id]=pdfCapacityClassify_(id,currentConfig[id],currentQuota[id],Date.now(),thresholds,process.env);
+    const demand=pdfCapacityDemandAssess_(scan,currentRenderers),at=Date.now();
+    const identity=pdfCapacityDemandIdentity_(demand,currentRenderers),old=demandPrior.val()?.observation;
+    const same=old?.identity===identity&&Number.isFinite(old.firstAt),firstAt=same?old.firstAt:at;
+    const observation={condition:demand.condition,severity:demand.severity,identity,firstAt,lastAt:at,confirmed:demand.severity!=='INFO'&&same&&at-firstAt>=300000};
+    await demandRef.set({...demand,observation,lastRunAt:at});
+    if(!demand.coverageComplete||demand.unknownCapacityRenderers)console.warn('[PDF capacity G.7.3] demand assessment incomplete',{scannedJobs:demand.scannedJobs,truncatedStates:demand.truncatedStates,unscannedStates:demand.unscannedStates,readErrors:demand.readErrors,unknownCapacityRenderers:demand.unknownCapacityRenderers});
+    if(observation.confirmed)console.warn('[PDF capacity G.7.3] persistent demand capacity review',{project:firebaseProjectId,condition:demand.condition,eligibleRecordedOutstanding:demand.eligibleRecordedOutstanding,estimatedFleetCapacity:demand.estimatedFleetCapacity,estimatedFleetDeficit:demand.estimatedFleetDeficit,affectedRenderers:demand.affectedRenderers,reviewJobs:demand.reviewJobs});
+    const demandDelivery=await pdfCapacityDemandDeliver_(db,observation,thresholds,now);
+    await db.ref('pdfRendererCapacityMonitoring/demandNotificationRuntime').set({...demandDelivery,lastRunAt:Date.now()});
+    console.log('[PDF capacity G.7.3] demand sweep complete',{condition:demand.condition,coverageComplete:demand.coverageComplete,scannedJobs:demand.scannedJobs,eligibleRecordedOutstanding:demand.eligibleRecordedOutstanding,reviewJobs:demand.reviewJobs,excludedJobs:demand.excludedJobs,notification:demandDelivery});
+  } catch(e) {
+    console.error('[PDF capacity G.7.3] demand sweep failed',{errorCode:String(e?.code||'unknown'),message:String(e?.message||'unknown').slice(0,160)});
+    await demandRef.update({lastFailureAt:Date.now(),lastFailureReason:'demand_sweep_failed'});
+  }
+
+}
+exports.monitorPdfRendererCapacityV2=onRetentionSchedule({region:REGION,schedule:'every 5 minutes',timeZone:'Etc/UTC',timeoutSeconds:180,memory:'512MiB',maxInstances:1,concurrency:1,retryCount:0},async()=>{await runPdfRendererCapacityMonitor_();});
+// G.7.4A: read-only evidence of a possible blocked lazy reset. No GAS calls.
+const PDF_RESET_STALL_MS_=15*60*1000;
+function pdfResetStallCondition_(r,candidates,coverage,now) {
+  const base={renderer:r.renderer,enabled:r.enabled,endpointConfigured:r.endpointConfigured,endpointHealthVerified:false,nextResetAt:r.nextResetAt??null,recordedUsed:r.recordedUsed??null,softCap:r.softCap??null,coverageComplete:coverage,overdueJobs:candidates.length,jobSamples:candidates.slice(0,10),severity:'INFO'};
+  if(!r.enabled)return {...base,condition:'disabled'};
+  if(!r.endpointConfigured)return {...base,condition:'endpoint_missing_reported_by_capacity_monitor'};
+  if(r.condition!=='window_expired_lazy_reset')return {...base,condition:'no_expired_quota_window'};
+  if(!coverage)return {...base,condition:'reset_assessment_incomplete'};
+  if(!candidates.length)return {...base,condition:'expired_window_no_verified_overdue_eligible_job'};
+  return {...base,condition:'possible_blocked_lazy_reset_or_processing_stall',severity:'WARNING'};
+}
+function pdfResetStallObservation_(c,old,now){
+  // Use stable job checkpoint evidence, not changing wall-clock ages or task retry metadata.
+  const identity=pdfAdminHash_(pdfAdminCanonical_([c.renderer,c.condition,c.nextResetAt,c.recordedUsed,c.jobSamples.map(j=>[j.jobId,j.cursor,j.doneCount,j.errorCount,j.requestedCount])]));
+  const same=old?.identity===identity&&Number.isFinite(old.firstAt)&&Number.isFinite(old.lastAt)&&now>=old.lastAt&&now-old.lastAt<=12*60*1000;
+  const firstAt=same?old.firstAt:now;
+  return {identity,condition:c.condition,severity:c.severity,firstAt,lastAt:now,confirmed:c.severity==='WARNING'&&same&&now-firstAt>=PDF_RESET_STALL_MS_};
+}
+async function pdfResetStallRead_(db,thresholds){
+  const deadline=Date.now()+45000;
+  const [cs,qs]=await pdfCapacityDemandRead_(Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get()]),deadline);
+  const cfg=cs.val()||{},q=qs.val()||{},now=Date.now(),renderers={};
+  for(const id of ['gasA','gasB'])renderers[id]=pdfCapacityClassify_(id,cfg[id],q[id],now,thresholds,process.env);
+  const expired=Object.keys(renderers).filter(id=>renderers[id].condition==='window_expired_lazy_reset');
+  const samples={gasA:[],gasB:[]};let coverage=true,scannedJobs=0,eligibleJobs=0;
+  if(expired.length){
+    const scan=await pdfCapacityScanDemand_(db);coverage=scan.coverageComplete&&scan.eligibleJobs===(scan.eligibleJobSamples||[]).length;scannedJobs=scan.scannedJobs;eligibleJobs=scan.eligibleJobs;
+    if(coverage){
+      for(const s of scan.eligibleJobSamples||[]){
+        if(!expired.includes(s.renderer))continue;
+        try{
+          const j=(await pdfCapacityDemandRead_(db.ref(`pdfJobs/${s.jobId}`).get(),deadline)).val();
+          if(!j||!pdfRecoverySafeKey_(j.ticketId)){coverage=false;continue;}
+          const t=(await pdfCapacityDemandRead_(db.ref(`tickets/${j.ticketId}`).get(),deadline)).val();
+          const check=pdfCapacityDemandJob_(s.jobId,j,t,Date.now());
+          if(check.kind!=='eligible'||check.renderer!==s.renderer||check.outstanding!==s.recordedOutstanding){coverage=false;continue;}
+          // Both scheduledFor and nextRunAt must be overdue; no active execution lease.
+          const due=Math.max(j.nextRunAt,j.scheduling?.scheduledFor||0,Number(j.updatedAt||0));
+          if(!Number.isSafeInteger(due)||due<=0||Date.now()-due<PDF_RESET_STALL_MS_)continue;
+          samples[s.renderer].push({jobId:s.jobId,ticketId:j.ticketId,cursor:j.cursor,doneCount:j.doneCount,errorCount:j.errorCount,requestedCount:j.requestedCount,scheduledFor:j.scheduling.scheduledFor,nextRunAt:j.nextRunAt});
+        }catch(_){coverage=false;}
+      }
+    }
+  }
+  const [fc,fq]=await pdfCapacityDemandRead_(Promise.all([db.ref('pdfRenderers').get(),db.ref('quota/renderers').get()]),deadline);
+  const latestCfg=fc.val()||{},latestQ=fq.val()||{},at=Date.now(),conditions={};
+  for(const id of ['gasA','gasB']){
+    const fresh=pdfCapacityClassify_(id,latestCfg[id],latestQ[id],at,thresholds,process.env);
+    const stable=pdfAdminCanonical_(cfg[id]??null)===pdfAdminCanonical_(latestCfg[id]??null)&&pdfAdminCanonical_(q[id]??null)===pdfAdminCanonical_(latestQ[id]??null)&&renderers[id].condition===fresh.condition;
+    samples[id].sort((a,b)=>a.jobId.localeCompare(b.jobId));
+    conditions[id]=pdfResetStallCondition_(fresh,samples[id],coverage&&stable,at);
+    renderers[id]=fresh;
+  }
+  return {conditions,renderers,scannedJobs,eligibleJobs,coverageComplete:Object.values(conditions).every(c=>c.coverageComplete),lastRunAt:at,endpointHealthVerified:false,probeMode:'not_implemented_pending_GAS_interface_review',snapshotAtomic:false};
+}
+function pdfResetStallHtml_(c,firstAt){
+  const rows=[['Project',firebaseProjectId],['Renderer',c.renderer],['Classification',c.condition],['First observed UTC',new Date(firstAt).toISOString()],['Quota reset UTC',new Date(c.nextResetAt).toISOString()],['Recorded token grants',c.recordedUsed],['Internal soft cap',c.softCap],['Overdue eligible jobs',c.overdueJobs],['Job IDs',c.jobSamples.map(j=>j.jobId).join(', ')]];
+  return `<h2>MSI PDF possible blocked quota reset or processing stall</h2><table cellpadding="5" border="1">${rows.map(([k,v])=>`<tr><th align="left">${escHtml_(k)}</th><td>${escHtml_(String(v??'Unknown'))}</td></tr>`).join('')}</table><p>The expired quota window and overdue job checkpoints remained unchanged across observations. This does not establish a quota defect or GAS outage.</p><p><strong>Corrective action:</strong> Inspect /quota/renderers/${escHtml_(c.renderer)}, the listed /pdfJobs records, Cloud Tasks dispatch, worker logs and existing Drive artifacts. Verify whether token consumption was attempted and whether the renderer is reachable through an approved health operation.</p><p><strong>Safety:</strong> Do not reset counters, dispatch tasks, alter job locks or regenerate PDFs automatically. No endpoint probe was performed.</p>`;
+}
+async function runPdfRendererAvailabilityMonitor_(){
+  if(!pdfRecoveryProjectAllowed_())throw new Error('PDF availability monitor project mismatch');
+  const db=admin.database(),ref=db.ref('pdfRendererCapacityMonitoring/availabilityRuntime'),thresholds=pdfCapacityThresholds_();
+  const [report,prior]=await Promise.all([pdfResetStallRead_(db,thresholds),ref.get()]);
+  const observations={};for(const id of ['gasA','gasB'])observations[id]=pdfResetStallObservation_(report.conditions[id],prior.val()?.observations?.[id],report.lastRunAt);
+  await ref.set({...report,observations});
+  const delivery={enabled:process.env.PDF_CAPACITY_EMAIL_ENABLED==='true',sent:0,suppressed:0,requiresReview:0,deferred:0};
+  for(const id of ['gasA','gasB']){
+    const o=observations[id];if(!o.confirmed)continue;
+    console.warn('[PDF availability G.7.4A] persistent possible processing stall',{renderer:id,condition:o.condition,jobIds:report.conditions[id].jobSamples.map(j=>j.jobId)});
+    if(!delivery.enabled)continue;
+    try{
+      if(!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(String(process.env.PDF_HEALTH_EMAIL_TO||'')))throw new Error('Invalid capacity email recipient');
+      const key=pdfAdminHash_(pdfAdminCanonical_([o.identity,o.firstAt]));
+      const scope=`availability-${id}`;
+      const old=(await db.ref(`pdfRendererCapacityMonitoring/notifications/${scope}`).get()).val();
+      if(['sending','delivery_uncertain'].includes(old?.state)){delivery.requiresReview++;continue;}
+      if(old?.identity===key&&old.state==='sent'){delivery.suppressed++;continue;}
+      if(Date.now()-report.lastRunAt>20000){delivery.deferred++;continue;}
+      const fresh=await pdfResetStallRead_(db,thresholds),c=fresh.conditions[id];
+      if(pdfResetStallObservation_(c,o,fresh.lastRunAt).identity!==o.identity||c.severity!=='WARNING'){delivery.deferred++;continue;}
+      const result=await pdfCapacityNotify_(scope,c,fresh.renderers,o.firstAt,thresholds,key,pdfResetStallHtml_(c,o.firstAt));
+      if(result==='sent')delivery.sent++;else if(result==='suppressed')delivery.suppressed++;else if(result==='retryable')delivery.deferred++;else delivery.requiresReview++;
+    }catch(e){delivery.requiresReview++;console.error('[PDF availability G.7.4A] notification failed',{renderer:id,errorCode:String(e?.code||'unknown')});}
+  }
+  await db.ref('pdfRendererCapacityMonitoring/availabilityNotificationRuntime').set({...delivery,lastRunAt:Date.now()});
+  console.log('[PDF availability G.7.4A] sweep complete',{conditions:Object.fromEntries(Object.entries(report.conditions).map(([id,c])=>[id,c.condition])),coverageComplete:report.coverageComplete,delivery});
+}
+exports.monitorPdfRendererAvailabilityV2=onRetentionSchedule({region:REGION,schedule:'every 5 minutes',timeZone:'Etc/UTC',timeoutSeconds:180,memory:'512MiB',maxInstances:1,concurrency:1,retryCount:0},async()=>{await runPdfRendererAvailabilityMonitor_();});
+
+// G.7 final — separate endpoint monitoring; never invokes PDF production.
+const PDF_ENDPOINT_PROBE_VERSION_='v2-2026-12-04-c2-offline-v1';
+const PDF_ENDPOINT_CONFIRM_MS_=5*60*1000;
+function pdfEndpointTarget_(id,cfg,env){
+  const r=cfg[id]||{};
+  const enabled=typeof r.enabled==='boolean'?r.enabled:id==='gasA'||String(env.GAS_B_ENABLED||'').toLowerCase()==='true';
+  const raw=String(r.endpointUrl|| (id==='gasA'?(env.PDF_OVERLAY_RENDERER_URL_A||env.PDF_OVERLAY_RENDERER_URL):env.PDF_OVERLAY_RENDERER_URL_B)||'').trim();
+  let url=null;
+  try {const u=new URL(raw);if(u.protocol==='https:'&&u.hostname==='script.google.com'&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(u.pathname))url=u.href;}catch(_){}
+  return {id,enabled,url,configured:!!raw,identity:pdfAdminHash_(pdfAdminCanonical_([id,enabled,raw,String(env.PDF_OUTPUT_FOLDER_ID||'').trim()]))};
+}
+async function pdfEndpointProbe_(target,root,secret,fetcher=globalThis.fetch){
+  const base={renderer:target.id,targetIdentity:target.identity,enabled:target.enabled,endpointConfigured:target.configured,endpointHealthVerified:false};
+  const mark=(condition,severity,extra={})=>({...base,condition,severity,...extra});
+  if(!target.enabled)return mark('disabled','INFO');
+  if(!target.url)return mark('endpoint_missing_or_invalid','WARNING');
+  if(!root||!secret)return mark('probe_configuration_missing','WARNING');
+  const nonce=require('crypto').randomBytes(16).toString('hex'),start=Date.now();
+  const signal=AbortSignal.timeout(20000);
+  let probeStage='request_setup';
+  try{
+    const payload=JSON.stringify({operation:'renderer_health_v1',secret,nonce,expectedRendererId:target.id,outputFolderId:root});
+    if(payload.length>2048)return mark('probe_configuration_invalid','WARNING');
+    probeStage='initial_post';
+    let response=await fetcher(target.url,{method:'POST',headers:{'Content-Type':'application/json'},body:payload,redirect:'manual',signal});
+    // Apps Script ContentService redirects to a one-time content URL. Never forward the secret.
+    if([302,303].includes(response.status)){
+      let redirect;try{redirect=new URL(response.headers.get('location'));}catch(_){return mark('unexpected_redirect','WARNING');}
+      if(redirect.protocol!=='https:'||redirect.hostname!=='script.googleusercontent.com'||redirect.port||redirect.username||redirect.password||redirect.pathname!=='/macros/echo')return mark('unexpected_redirect','WARNING');
+      probeStage='redirect_get';
+      response=await fetcher(redirect.href,{method:'GET',redirect:'error',signal});
+    }
+    probeStage='response_headers';
+    if(!response.ok)return mark('endpoint_http_failure','WARNING',{httpStatus:response.status});
+    if(!String(response.headers.get('content-type')||'').toLowerCase().includes('application/json'))return mark('unexpected_response_type','WARNING');
+    // Limit untrusted response size before parsing.
+    probeStage='response_body';
+    const reader=response.body.getReader();let size=0;const chunks=[];
+    while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384){await reader.cancel();return mark('response_too_large','WARNING');}chunks.push(Buffer.from(value));}
+    probeStage='response_validation';
+    let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch(_){return mark('invalid_health_response','WARNING');}
+    if(data?.error==='unauthorized')return mark('renderer_authentication_failed','WARNING');
+    if(data?.operation!=='renderer_health_v1'||data.nonce!==nonce)return mark('health_protocol_unverified','WARNING');
+    if(data.instance!==target.id||data.gasVersion!==PDF_ENDPOINT_PROBE_VERSION_)return mark('renderer_identity_or_version_mismatch','WARNING');
+    const c=data.checks||{},checks={};
+    for(const k of ['outputFolderMatches','privateConfigured','corporateConfigured','outputFolderWritable'])checks[k]=c[k]===true;
+    const allowed=['verified','output_folder_invalid','output_folder_unavailable','template_invalid','template_empty','template_unavailable','resource_unverified'];
+    for(const k of ['private','corporate'])checks[k]=allowed.includes(c[k])?c[k]:'unverified';
+    const verified=data.ok===true&&checks.outputFolderMatches&&checks.privateConfigured&&checks.corporateConfigured&&checks.outputFolderWritable&&checks.private==='verified'&&checks.corporate==='verified';
+    return verified?mark('read_only_health_verified','INFO',{endpointHealthVerified:true,checks,latencyMs:Date.now()-start}):mark('renderer_resource_preflight_unverified','WARNING',{checks});
+  }catch(err){
+    const kind=['AbortError','TimeoutError','TypeError','RangeError'].includes(err?.name)?err.name:'OtherError';
+    const rawCode=err?.cause?.code||err?.code;
+    const code=['ENOTFOUND','EAI_AGAIN','ECONNRESET','ECONNREFUSED','ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(rawCode)?rawCode:'unclassified';
+    const diagnostic={stage:probeStage,errorKind:kind,errorCode:code};
+    console.warn('[PDF endpoint G.7] probe exception',{renderer:target.id,...diagnostic});
+    return mark('endpoint_probe_unconfirmed','WARNING',{diagnostic});
+  }
+}
+function pdfEndpointObservation_(c,old,now){
+  const identity=pdfAdminHash_(pdfAdminCanonical_([c.renderer,c.targetIdentity,c.condition,c.checks||null]));
+  const same=old?.identity===identity&&Number.isFinite(old.firstAt)&&Number.isFinite(old.lastAt)&&now>=old.lastAt&&now-old.lastAt<=12*60*1000;
+  return {identity,condition:c.condition,episodeAt:old?.identity===identity&&Number.isFinite(old.episodeAt)?old.episodeAt:now,firstAt:same?old.firstAt:now,lastAt:now,confirmed:same&&now-old.firstAt>=PDF_ENDPOINT_CONFIRM_MS_};
+}
+function pdfEndpointHtml_(c,firstAt,restored){
+  const rows=[['Project',firebaseProjectId],['Renderer',c.renderer],['Condition',c.condition],['First observed UTC',new Date(firstAt).toISOString()],['Read-only health verified',c.endpointHealthVerified],['Checks',JSON.stringify(c.checks||{})]];
+  return `<h2>MSI PDF renderer ${restored?'read-only health restored':'availability requires review'}</h2><table border="1" cellpadding="5">${rows.map(([k,v])=>`<tr><th>${escHtml_(k)}</th><td>${escHtml_(String(v))}</td></tr>`).join('')}</table><p><strong>Corrective action:</strong> ${restored?'Confirm outstanding jobs progress normally; read-only checks do not establish PDF production success.':'Review approved GAS deployment, renderer identity, secret alignment and template/output folder access. Inspect GAS execution logs and Firebase worker logs. Do not treat an unconfirmed probe as proof of outage.'}</p><p><strong>Safety:</strong> No PDFs, Drive artifacts, quota counters, jobs or recovery flags were modified. Read-only checks do not prove export, sharing or actual Google quota availability.</p>`;
+}
+async function runPdfRendererEndpointMonitor_(){
+  if(!pdfRecoveryProjectAllowed_())throw new Error('PDF endpoint monitor project mismatch');
+  const db=admin.database(),ref=db.ref('pdfRendererCapacityMonitoring/endpointRuntime'),nr=db.ref('pdfRendererCapacityMonitoring/endpointNotificationRuntime');
+  const enabled=process.env.PDF_RENDERER_PROBE_ENABLED==='true',emailEnabled=enabled&&process.env.PDF_CAPACITY_EMAIL_ENABLED==='true';
+  const delivery={enabled:emailEnabled,sent:0,suppressed:0,requiresReview:0,deferred:0};
+  if(!enabled){await ref.set({probeEnabled:false,lastRunAt:Date.now(),productionVerified:false});await nr.set({...delivery,lastRunAt:Date.now()});return;}
+  const [cs,ps]=await Promise.all([db.ref('pdfRenderers').get(),ref.get()]);
+  const cfg=cs.val()||{},prior=ps.val()||{},root=String(process.env.PDF_OUTPUT_FOLDER_ID||'').trim(),secret=String(MSI_PDF_SECRET.value()||'');
+  const targets=['gasA','gasB'].map(id=>pdfEndpointTarget_(id,cfg,process.env));
+  const results=await Promise.all(targets.map(t=>pdfEndpointProbe_(t,root,secret)));
+  const at=Date.now(),conditions=Object.fromEntries(results.map(c=>[c.renderer,c])),observations={};
+  for(const c of results)observations[c.renderer]=pdfEndpointObservation_(c,prior.observations?.[c.renderer],at);
+  const active=results.filter(c=>c.enabled),fleet={renderer:'fleet',enabled:active.length>0,endpointHealthVerified:active.some(c=>c.endpointHealthVerified),targetIdentity:pdfAdminHash_(pdfAdminCanonical_(results.map(c=>c.targetIdentity))),condition:!active.length?'no_enabled_renderer':active.every(c=>c.severity==='WARNING')?'all_enabled_renderer_health_unconfirmed':'at_least_one_enabled_renderer_health_verified',severity:active.length>0&&active.every(c=>c.severity==='WARNING')?'CRITICAL':'INFO'};
+  fleet.checks=Object.fromEntries(results.map(c=>[c.renderer,{condition:c.condition,enabled:c.enabled,endpointHealthVerified:c.endpointHealthVerified,checks:c.checks||null}]));
+  conditions.fleet=fleet;observations.fleet=pdfEndpointObservation_(fleet,prior.observations?.fleet,at);
+  // A fresh configuration read prevents stale observations becoming alerts.
+  const latest=(await db.ref('pdfRenderers').get()).val()||{};
+  const stable=targets.every(t=>pdfEndpointTarget_(t.id,latest,process.env).identity===t.identity);
+  await ref.set({probeEnabled:true,lastRunAt:at,conditions,observations:stable?observations:{},configurationStable:stable,readOnly:true,productionVerified:false});
+  if(!stable){delivery.deferred++;await nr.set({...delivery,lastRunAt:Date.now()});return;}
+  for(const scope of ['gasA','gasB','fleet']){
+    const c=conditions[scope],o=observations[scope];if(!o.confirmed)continue;
+    if(c.severity!=='INFO')console.warn('[PDF endpoint G.7] persistent health unconfirmed',{scope,condition:c.condition,checks:c.checks||null});
+    if(!emailEnabled)continue;
+    if(!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(String(process.env.PDF_HEALTH_EMAIL_TO||''))){delivery.requiresReview++;break;}
+    try{
+      const ledgerScope=`endpoint-${scope}`,old=(await db.ref(`pdfRendererCapacityMonitoring/notifications/${ledgerScope}`).get()).val();
+      if(['sending','delivery_uncertain'].includes(old?.state)){delivery.requiresReview++;continue;}
+      // A restoration requires a positively verified probe and a previously sent incident, never merely a disabled renderer.
+      const restored=c.endpointHealthVerified&&((old?.state==='sent'&&old.severity!=='INFO')||(old?.condition==='read_only_health_restored'&&['retryable','retry_exhausted'].includes(old.state)));
+      if(restored&&old.state==='retry_exhausted'){delivery.requiresReview++;continue;}
+      if(c.severity==='INFO'&&!restored)continue;
+      const key=pdfAdminHash_(pdfAdminCanonical_([o.identity,o.episodeAt]));
+      const event=restored?{...c,condition:'read_only_health_restored'}:c;
+      if(old?.identity===key&&old.state==='sent'){delivery.suppressed++;continue;}
+      const result=await pdfCapacityNotify_(ledgerScope,event,{},o.firstAt,pdfCapacityThresholds_(),key,pdfEndpointHtml_(c,o.firstAt,restored));
+      if(result==='sent')delivery.sent++;else if(result==='suppressed')delivery.suppressed++;else if(result==='retryable')delivery.deferred++;else delivery.requiresReview++;
+    }catch(_){delivery.requiresReview++;console.error('[PDF endpoint G.7] notification failed',{scope});}
+  }
+  await nr.set({...delivery,lastRunAt:Date.now()});
+  console.log('[PDF endpoint G.7] sweep complete',{configurationStable:stable,delivery});
+}
+exports.monitorPdfRendererEndpointV2=onRetentionSchedule({region:REGION,schedule:'every 5 minutes',timeZone:'Etc/UTC',timeoutSeconds:180,memory:'512MiB',maxInstances:1,concurrency:1,retryCount:0,secrets:[MSI_PDF_SECRET]},async()=>{await runPdfRendererEndpointMonitor_();});
+
+// ================= END MSI PDF Package G.7 =================
 
 const retentionService = retentionModule.createService({
   db: admin.database(),
@@ -42545,7 +43595,7 @@ exports.reviewRetentionDaily = onRetentionSchedule({
   return retentionService.run();
 });
 
-exports.manageRetentionReview = onCall({
+exports.manageRetentionReview = deletionCheckedCall_({
   region: REGION,
   enforceAppCheck: true,
   timeoutSeconds: 540,
@@ -42598,8 +43648,10 @@ async function recordRetentionFormActivity(event, collection) {
   const id = event.params.recordId;
   const row = (await admin.database().ref(`${collection}/${id}`).get()).val();
   if (!row || !row.ownerUid) return;
-  await trackFormActivity({ db: admin.database(), collection, id, ownerUid: row.ownerUid,
-    eventAt: Date.parse(event.time) });
+  await trackFormActivity({
+    db: admin.database(), collection, id, ownerUid: row.ownerUid,
+    eventAt: Date.parse(event.time)
+  });
 }
 
 exports.trackInvitationRetentionActivity = onRetentionFormWritten({
@@ -42613,7 +43665,7 @@ exports.trackSmdRetentionActivity = onRetentionFormWritten({
 
 // Administrator-only retention email preview and self-delivery test.
 const { createEmailTest } = require('./retention-email-test');
-exports.testRetentionEmail = onCall({
+exports.testRetentionEmail = deletionCheckedCall_({
   region: REGION,
   enforceAppCheck: true,
   timeoutSeconds: 60,
@@ -42626,3 +43678,3191 @@ exports.testRetentionEmail = onCall({
   HttpsError,
 }));
 
+// ============================================================================
+// MSI Drive Cleanup Administration — shared project extension.
+// Append to the existing functions/index.js. This is not a standalone function
+// source. All Drive operations remain manual. RTDB client rules stay closed.
+// ============================================================================
+const ACCOUNT_CLEANUP_ADMIN_PROJECT_ = firebaseProjectId;
+const ACCOUNT_CLEANUP_ADMIN_PAGE_SIZE_ = 25;
+const ACCOUNT_CLEANUP_ADMIN_REF_ = /^[a-f0-9]{64}$/;
+const ACCOUNT_CLEANUP_ADMIN_ID_ = /^[A-Za-z0-9_-]{10,200}$/;
+
+function accountCleanupAdminFail_(code, message) {
+  throw new HttpsError(code, message);
+}
+function accountCleanupAdminEnvironment_() {
+  if (!accountManualDriveProjectAllowed_() || !accountManualDriveNewPlansEnabled_()) {
+    accountCleanupAdminFail_('failed-precondition', 'Drive Cleanup Administration is unavailable for this project.');
+  }
+}
+async function accountCleanupAdminActor_(request, recent = false) {
+  accountCleanupAdminEnvironment_();
+  if (!request.app) accountCleanupAdminFail_('unauthenticated', 'App Check verification is required.');
+  if (!request.auth?.uid) accountCleanupAdminFail_('unauthenticated', 'Sign in with an MSI administrator account.');
+  if (request.auth.token?.admin !== true) accountCleanupAdminFail_('permission-denied', 'An active MSI administrator role is required.');
+  const match = /^Bearer\s+([^\s]+)$/i.exec(String(request.rawRequest?.headers?.authorization || ''));
+  if (!match) accountCleanupAdminFail_('unauthenticated', 'A valid administrator session is required.');
+  let decoded;
+  try { decoded = await admin.auth().verifyIdToken(match[1], true); }
+  catch (_) { accountCleanupAdminFail_('unauthenticated', 'Administrator session expired or revoked. Sign in again.'); }
+  if (decoded.uid !== request.auth.uid || decoded.admin !== true) {
+    accountCleanupAdminFail_('permission-denied', 'Administrator role verification failed.');
+  }
+  let user;
+  try { user = await admin.auth().getUser(decoded.uid); }
+  catch (_) { accountCleanupAdminFail_('permission-denied', 'Current administrator account could not be verified.'); }
+  if (user.disabled || user.customClaims?.admin !== true) {
+    accountCleanupAdminFail_('permission-denied', 'Administrator role is no longer active.');
+  }
+  const lock = await readAccountLifecycleWriteLock_(decoded.uid);
+  if (lock.writeLocked !== false || lock.state !== 'active') {
+    accountCleanupAdminFail_('permission-denied', 'Administrator account is not active.');
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (recent && (!Number.isSafeInteger(decoded.auth_time) || decoded.auth_time <= 0 ||
+      decoded.auth_time > nowSeconds + 60 || nowSeconds - decoded.auth_time > 900)) {
+    accountCleanupAdminFail_('failed-precondition', 'Recent administrator authentication is required. Sign in again or confirm your password.');
+  }
+  // Use the server-verified Firebase UID, not a caller-supplied operator label.
+  return {uid: decoded.uid};
+}
+function accountCleanupAdminReference_(value) {
+  if (typeof value !== 'string' || !ACCOUNT_CLEANUP_ADMIN_REF_.test(value)) {
+    accountCleanupAdminFail_('invalid-argument', 'A full cleanup request reference is required.');
+  }
+  return value;
+}
+function accountCleanupAdminTime_(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= Date.now() + 60000;
+}
+function accountCleanupAdminRowIdentity_(reference, row) {
+  return !!row && ACCOUNT_CLEANUP_ADMIN_REF_.test(reference) && row.schemaVersion === 1 &&
+    row.sourceProjectId === firebaseProjectId && row.sourceUidHash === reference &&
+    typeof row.planHash === 'string' && ACCOUNT_CLEANUP_ADMIN_REF_.test(row.planHash) &&
+    typeof row.manifestHash === 'string' && ACCOUNT_CLEANUP_ADMIN_REF_.test(row.manifestHash) &&
+    row.reviewRequired === true && accountCleanupAdminTime_(row.readyAt);
+}
+function accountCleanupAdminArray_(value, pattern) {
+  return Array.isArray(value) && value.length <= ACCOUNT_INVENTORY_ID_LIMIT_ &&
+    value.every(v => typeof v === 'string' && pattern.test(v)) && new Set(value).size === value.length;
+}
+function accountCleanupAdminRecord_(reference, row) {
+  if (!accountCleanupAdminRowIdentity_(reference, row)) {
+    accountCleanupAdminFail_('failed-precondition', 'Request identity, project, or readiness is invalid. No approval is permitted.');
+  }
+  const identity = {manifestHash: row.manifestHash};
+  if (!['pending_review','verified'].includes(row.accessState) || !['pending','verified'].includes(row.cleanupState) ||
+      (row.accessState === 'pending_review' && (row.accessAttestation || row.cleanupState === 'verified' || row.accountClosedAt)) ||
+      (row.accessState === 'verified' && !accountManualDriveAttestationValid_(row.accessAttestation, identity, 'access')) ||
+      (row.cleanupState === 'pending' && row.cleanupAttestation) ||
+      (row.cleanupState === 'verified' && !accountManualDriveAttestationValid_(row.cleanupAttestation, identity, 'cleanup')) ||
+      (row.accountClosedAt != null && !accountCleanupAdminTime_(row.accountClosedAt))) {
+    accountCleanupAdminFail_('failed-precondition', 'Request state or prior attestation requires review.');
+  }
+  if (row.manifestJson == null) {
+    if (row.accessState === 'verified' && row.cleanupState === 'verified' && accountCleanupAdminTime_(row.accountClosedAt) &&
+        accountCleanupAdminTime_(row.manifestMinimizedAt)) return {manifest: null, minimized: true};
+    accountCleanupAdminFail_('failed-precondition', 'Candidate manifest is unexpectedly missing.');
+  }
+  if (row.manifestMinimizedAt || typeof row.manifestJson !== 'string' || accountSha256_(row.manifestJson) !== row.manifestHash) {
+    accountCleanupAdminFail_('failed-precondition', 'Candidate manifest integrity verification failed.');
+  }
+  let m;
+  try { m = JSON.parse(row.manifestJson); } catch (_) { accountCleanupAdminFail_('failed-precondition', 'Candidate manifest is not valid JSON.'); }
+  const key = /^[A-Za-z0-9_-]{1,200}$/;
+  const email = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+  if (!m || m.schemaVersion !== 1 || m.source !== 'recorded_candidates_not_drive_verified' || m.reviewRequired !== true ||
+      !accountCleanupAdminArray_(m.ticketIds,key) || m.ticketIds.length === 0 ||
+      !accountCleanupAdminArray_(m.pdfJobIds,key) || !accountCleanupAdminArray_(m.pdfFileIds,ACCOUNT_CLEANUP_ADMIN_ID_) ||
+      !accountCleanupAdminArray_(m.ticketFolderIds,ACCOUNT_CLEANUP_ADMIN_ID_) ||
+      !accountCleanupAdminArray_(m.hostEmails,email) || m.hostEmails.some(v => v.length > 254) ||
+      !Array.isArray(m.ticketCandidates) || m.ticketCandidates.length !== m.ticketIds.length ||
+      m.pdfFileIds.some(id => m.ticketFolderIds.includes(id)) ||
+      row.candidateTicketCount !== m.ticketIds.length || row.candidatePdfJobCount !== m.pdfJobIds.length ||
+      row.candidatePdfCount !== m.pdfFileIds.length || row.candidateFolderCount !== m.ticketFolderIds.length) {
+    accountCleanupAdminFail_('failed-precondition', 'Candidate manifest structure or counts require review.');
+  }
+  const tickets = new Set(m.ticketIds), jobs = new Set(m.pdfJobIds), files = new Set(m.pdfFileIds), folders = new Set(m.ticketFolderIds);
+  const seenTickets = new Set(), seenJobs = new Set();
+  for (const candidate of m.ticketCandidates) {
+    if (!candidate || !tickets.has(candidate.ticketId) || seenTickets.has(candidate.ticketId) ||
+        !accountCleanupAdminArray_(candidate.pdfJobIds,key) || candidate.pdfJobIds.some(id => !jobs.has(id) || seenJobs.has(id)) ||
+        !accountCleanupAdminArray_(candidate.pdfFileIds,ACCOUNT_CLEANUP_ADMIN_ID_) || candidate.pdfFileIds.some(id => !files.has(id)) ||
+        !accountCleanupAdminArray_(candidate.ticketFolderIds,ACCOUNT_CLEANUP_ADMIN_ID_) || candidate.ticketFolderIds.some(id => !folders.has(id))) {
+      accountCleanupAdminFail_('failed-precondition', 'Ticket-to-Drive candidate mapping requires review.');
+    }
+    seenTickets.add(candidate.ticketId);
+    candidate.pdfJobIds.forEach(id => seenJobs.add(id));
+  }
+  if (seenJobs.size !== jobs.size) accountCleanupAdminFail_('failed-precondition', 'Recorded PDF job mapping is incomplete.');
+  // Return only the expected candidate fields; never pass through arbitrary
+  // additional record properties to a browser.
+  const manifest={schemaVersion:m.schemaVersion,source:m.source,reviewRequired:m.reviewRequired,
+    ticketIds:m.ticketIds,pdfJobIds:m.pdfJobIds,pdfFileIds:m.pdfFileIds,ticketFolderIds:m.ticketFolderIds,
+    hostEmails:m.hostEmails,ticketCandidates:m.ticketCandidates.map(t=>({ticketId:t.ticketId,pdfJobIds:t.pdfJobIds,
+      ticketFolderIds:t.ticketFolderIds,pdfFileIds:t.pdfFileIds}))};
+  return {manifest, minimized: false};
+}
+function accountCleanupAdminSummary_(reference, row) {
+  const valid = accountCleanupAdminRowIdentity_(reference,row);
+  const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
+  const state = (v, allowed) => allowed.includes(v) ? v : 'unknown';
+  return {reference, identityValid: valid, readyAt: accountCleanupAdminTime_(row?.readyAt) ? row.readyAt : null,
+    candidateTicketCount: count(row?.candidateTicketCount), candidateFolderCount: count(row?.candidateFolderCount),
+    candidatePdfCount: count(row?.candidatePdfCount), candidatePdfJobCount: count(row?.candidatePdfJobCount),
+    accessState: state(row?.accessState,['pending_review','verified']), cleanupState: state(row?.cleanupState,['pending','verified']),
+    notificationState: state(row?.notificationState,['pending','sending','sent','requires_review','not_required']),
+    notificationAttempts: count(row?.notificationAttempts), notificationSentAt: accountCleanupAdminTime_(row?.notificationSentAt) ? row.notificationSentAt : null,
+    accountClosedAt: accountCleanupAdminTime_(row?.accountClosedAt) ? row.accountClosedAt : null,
+    manifestMinimizedAt: accountCleanupAdminTime_(row?.manifestMinimizedAt) ? row.manifestMinimizedAt : null};
+}
+function accountCleanupAdminDetails_(reference,row) {
+  const validated = accountCleanupAdminRecord_(reference,row);
+  const att = value => value ? {reviewedBy:value.reviewedBy,reviewedAt:value.reviewedAt,evidence:value.evidence} : null;
+  return {...accountCleanupAdminSummary_(reference,row), manifestHash:row.manifestHash,
+    manifest:validated.manifest, manifestMinimized:validated.minimized,
+    accessAttestation:att(row.accessAttestation), cleanupAttestation:att(row.cleanupAttestation)};
+}
+function accountCleanupAdminCursor_(data) {
+  if (data == null) return null;
+  if (typeof data !== 'object' || Array.isArray(data) || !accountCleanupAdminTime_(data.readyAt) ||
+      typeof data.reference !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(data.reference)) {
+    accountCleanupAdminFail_('invalid-argument','Invalid cleanup list cursor. Refresh the list.');
+  }
+  return {readyAt:data.readyAt,reference:data.reference};
+}
+async function accountCleanupAdminList_(data) {
+  const cursor = accountCleanupAdminCursor_(data?.cursor);
+  let query = admin.database().ref(ACCOUNT_MANUAL_DRIVE_ROOT_).orderByChild('readyAt').startAt(1);
+  // A numeric upper bound excludes malformed nonnumeric sort values.
+  query = cursor ? query.endAt(cursor.readyAt,cursor.reference) : query.endAt(Date.now()+60000);
+  const snap = await query.limitToLast(ACCOUNT_CLEANUP_ADMIN_PAGE_SIZE_ + (cursor ? 2 : 1)).get();
+  const entries = [];
+  snap.forEach(child => { entries.push({reference:child.key,row:child.val()}); });
+  entries.reverse(); // RTDB forEach is in query order (oldest first).
+  const filtered = cursor ? entries.filter(e => !(e.reference===cursor.reference && e.row?.readyAt===cursor.readyAt)) : entries;
+  const page = filtered.slice(0,ACCOUNT_CLEANUP_ADMIN_PAGE_SIZE_);
+  const last = page[page.length-1];
+  let nextCursor = filtered.length > ACCOUNT_CLEANUP_ADMIN_PAGE_SIZE_ && last ? {reference:last.reference,readyAt:last.row?.readyAt} : null;
+  if (nextCursor) accountCleanupAdminCursor_(nextCursor);
+  let skipped = 0;
+  const rows=[];
+  for (const entry of page) {
+    if (entry.row?.reviewRequired === false) continue; // no PDF cleanup task
+    if (!accountCleanupAdminRowIdentity_(entry.reference,entry.row)) { skipped++; continue; }
+    rows.push(accountCleanupAdminSummary_(entry.reference,entry.row));
+  }
+  return {project:firebaseProjectId,rows,nextCursor,skipped,scanned:page.length};
+}
+function accountCleanupAdminAction_(data) {
+  const reference=accountCleanupAdminReference_(data?.reference);
+  const manifestHash=accountCleanupAdminReference_(data?.manifestHash);
+  const action=data?.action;
+  if (!['approve-access','confirm-both','confirm-deleted','minimize'].includes(action)) accountCleanupAdminFail_('invalid-argument','Invalid cleanup action.');
+  if (action==='minimize') {
+    if (data.confirmMinimize!==true) accountCleanupAdminFail_('invalid-argument','Confirm temporary candidate reference removal.');
+    return {reference,manifestHash,action};
+  }
+  const evidence=typeof data.evidence==='string'?data.evidence.trim():'';
+  if ((action==='confirm-both' && data.accessRestricted!==true) || data.scopeVerified!==true || (action==='approve-access'?data.accessRestricted!==true:data.permanentlyDeletedVerified!==true) ||
+      evidence.length<10 || evidence.length>1000 || /[^\s@]+@[^\s@]+\.[^\s@]+/.test(evidence)) {
+    accountCleanupAdminFail_('invalid-argument','Both verification confirmations and factual evidence (10–1000 characters, no email addresses) are required.');
+  }
+  return {reference,manifestHash,action,evidence};
+}
+function accountCleanupAdminPatch_(row, op, actor, now, operationId) {
+  const validated=accountCleanupAdminRecord_(op.reference,row);
+  if (row.manifestHash!==op.manifestHash || validated.minimized) accountCleanupAdminFail_('failed-precondition','Request changed or already minimized. Refresh it.');
+  if (op.action==='confirm-both') {
+    const access=accountCleanupAdminPatch_(row,{...op,action:'approve-access'},actor,now,operationId);
+    return {...access,cleanupState:'verified',cleanupAttestation:{project:firebaseProjectId,manifestHash:row.manifestHash,
+      scopeVerified:true,permanentlyDeletedVerified:true,reviewedBy:actor.uid,reviewedAt:now,evidence:op.evidence,
+      auditSource:'msi_admin_portal_v1',attestationId:operationId}};
+  }
+  if (op.action==='approve-access') {
+    if (row.accessState!=='pending_review' || row.cleanupState!=='pending') accountCleanupAdminFail_('failed-precondition','Access review is not pending.');
+    return {...row,accessState:'verified',accessAttestation:{project:firebaseProjectId,manifestHash:row.manifestHash,
+      scopeVerified:true,accessRestricted:true,reviewedBy:actor.uid,reviewedAt:now,evidence:op.evidence,
+      auditSource:'msi_admin_portal_v1',attestationId:operationId},updatedAt:now};
+  }
+  if (row.accessState!=='verified' || !accountCleanupAdminTime_(row.accountClosedAt)) {
+    accountCleanupAdminFail_('failed-precondition','Access verification and recorded Auth account closure are required first.');
+  }
+  // Preserve the frozen manifest until Auth closure, then minimize it at verified
+  // completion. The current record has already passed prior-attestation checks.
+  if (op.action==='confirm-deleted') {
+    if (row.cleanupState!=='pending') accountCleanupAdminFail_('failed-precondition','Permanent cleanup is not pending.');
+    return {...row,cleanupState:'verified',cleanupAttestation:{project:firebaseProjectId,manifestHash:row.manifestHash,
+      scopeVerified:true,permanentlyDeletedVerified:true,reviewedBy:actor.uid,reviewedAt:now,evidence:op.evidence,
+      auditSource:'msi_admin_portal_v1',attestationId:operationId},manifestJson:null,manifestMinimizedAt:now,
+      manifestMinimizedBy:actor.uid,manifestMinimizationId:operationId,updatedAt:now};
+  }
+  if (op.action==='minimize' && row.cleanupState==='verified') {
+    return {...row,manifestJson:null,manifestMinimizedAt:now,manifestMinimizedBy:actor.uid,manifestMinimizationId:operationId,updatedAt:now};
+  }
+  accountCleanupAdminFail_('failed-precondition','Cleanup state does not permit this action.');
+}
+async function accountCleanupAdminWrite_(op,actor) {
+  const ref=accountManualDriveRef_(op.reference);
+  const before=(await ref.get()).val();
+  const now=Date.now(), operationId=require('crypto').randomBytes(16).toString('hex');
+  // Reject invalid requests before attempting a transaction. Then repeat every
+  // check against the live transaction value, preserving unrelated email state.
+  accountCleanupAdminPatch_(before,op,actor,now,operationId);
+  const result=await ref.transaction(current=>{
+    // Returning current, rather than aborting on a locally empty cache, lets
+    // RTDB compare with server state and retry without inventing a record.
+    if (current==null) return current;
+    try { return accountCleanupAdminPatch_(current,op,actor,now,operationId); }
+    catch (_) { return current; }
+  },undefined,false);
+  const saved=result.snapshot.val();
+  const confirmed=op.action==='confirm-both' ?
+    saved?.accessAttestation?.attestationId===operationId && saved?.cleanupAttestation?.attestationId===operationId :
+    op.action==='approve-access' ? saved?.accessState==='verified' && saved.accessAttestation?.attestationId===operationId :
+    saved?.manifestMinimizationId===operationId && saved.manifestJson==null && saved.cleanupState==='verified' &&
+    (op.action==='minimize'||saved.cleanupAttestation?.attestationId===operationId);
+  if (!result.committed || !confirmed) accountCleanupAdminFail_('aborted','Record changed or update was not confirmed. Reload before retrying.');
+  return accountCleanupAdminDetails_(op.reference,saved);
+}
+async function accountCleanupAdminCall_(request,kind) {
+  try {
+    const actor=await accountCleanupAdminActor_(request,kind==='write');
+    if (kind==='list') return await accountCleanupAdminList_(request.data||{});
+    if (kind==='get') {
+      const reference=accountCleanupAdminReference_(request.data?.reference);
+      const row=(await accountManualDriveRef_(reference).get()).val();
+      if (!row) accountCleanupAdminFail_('not-found','Cleanup request not found in this project.');
+      return accountCleanupAdminDetails_(reference,row);
+    }
+    if (kind==='write') return await accountCleanupAdminWrite_(accountCleanupAdminAction_(request.data),actor);
+    accountCleanupAdminFail_('invalid-argument','Unknown administrative operation.');
+  } catch (error) {
+    if (error instanceof HttpsError) throw error;
+    // Do not log manifests, host addresses, evidence or auth tokens.
+    console.error('[accountDriveCleanupAdmin] administrative request failed',{operation:kind});
+    accountCleanupAdminFail_('internal','Administrative request could not be completed. Refresh the request before retrying.');
+  }
+}
+const ACCOUNT_CLEANUP_ADMIN_CALL_OPTIONS_ = {region:'europe-west1',enforceAppCheck:true,timeoutSeconds:60,memory:'512MiB',maxInstances:3,concurrency:1};
+exports.adminListDriveCleanupRequestsV2 = deletionCheckedCall_(ACCOUNT_CLEANUP_ADMIN_CALL_OPTIONS_, request=>accountCleanupAdminCall_(request,'list'));
+exports.adminGetDriveCleanupRequestV2 = deletionCheckedCall_(ACCOUNT_CLEANUP_ADMIN_CALL_OPTIONS_, request=>accountCleanupAdminCall_(request,'get'));
+exports.adminAttestDriveCleanupV2 = deletionCheckedCall_(ACCOUNT_CLEANUP_ADMIN_CALL_OPTIONS_, request=>accountCleanupAdminCall_(request,'write'));
+
+function deletionCheckedCall_(options,handler) {
+  return onCall(options,async (request,...args)=>{
+    if(request.auth) {
+      const match=/^Bearer\s+(\S+)$/i.exec(request.rawRequest?.headers?.authorization||'');
+      const decoded=match && await admin.auth().verifyIdToken(match[1],true).catch(()=>null);
+      if(!decoded || decoded.uid!==request.auth.uid) throw new HttpsError('unauthenticated','Inactive session.');
+    }
+    return handler(request,...args);
+  });
+}
+
+// The frozen job doubles as the durable work queue. No HTTP worker.
+const deletionConsentV3_ = 'DELETE_'+deletionLabel_()+'_MSI_ACCOUNT_AND_SERVICE_DATA';
+function deletionCheck_(ok,reason) {
+  if (!ok) throw Object.assign(new Error(reason),{review:reason,statusCode:409});
+}
+function deletionEnvironment_() {
+  deletionCheck_(accountManualDriveProjectAllowed_() && accountManualDriveNewPlansEnabled_(),'environment');
+
+}
+function deletionSubject_(user) {
+  deletionCheck_(user?.uid && user.metadata?.creationTime && user.email && user.customClaims?.admin!==true,'account_identity');
+  return accountSha256_(JSON.stringify([user.uid,user.metadata.creationTime,user.email.toLowerCase()]));
+}
+function deletionJob_(uid) {
+  return admin.firestore().collection('accountDeletionJobs').doc(accountSha256_(uid));
+}
+function deletionValidate_(ref,j) {
+  const a=j?.authorization;
+  deletionCheck_(a?.version===3 && a.consent===deletionConsentV3_ && a.project===firebaseProjectId &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(a.uid) && ref.id===accountSha256_(a.uid) &&
+    j.planHash===a.planHash && a.subject && Number.isSafeInteger(a.authTime) &&
+    Number.isSafeInteger(a.at) && a.at>=a.authTime*1000-60000 && a.at-a.authTime*1000<=900000,'authorization');
+  const id=accountManualDriveIdentity_(a.uid,j);
+  deletionCheck_(id.manifestHash===a.manifestHash,'manifest');
+  return a;
+}
+async function deletionUser_(a,absentAllowed=false) {
+  let user;
+  try { user=await admin.auth().getUser(a.uid); }
+  catch(e) {
+    if(e.code!=='auth/user-not-found') throw e;
+    deletionCheck_(absentAllowed,'unexpected_absence');
+    return null;
+  }
+  deletionCheck_(deletionSubject_(user)===a.subject,'identity_changed');
+  return user;
+}
+async function deletionGuard_(ref,lease,status) {
+  const j=(await ref.get()).data();
+  deletionCheck_(j?.lease===lease && j.dueV3>Date.now()+15000 && j.status===status,'stale_worker');
+  return j;
+}
+async function deletionContain_(ref,j) {
+  const a=deletionValidate_(ref,j),uid=a.uid;
+  await accountManualDriveAssertLock_(uid);
+  await deletionUser_(a);
+  const marker=admin.database().ref('accountDeletionBlocks/'+uid);
+  const block=admin.firestore().collection('accountDeletionBlocks').doc(uid);
+  await marker.set(true);
+  await block.set({blocked:true});
+  await admin.auth().updateUser(uid,{disabled:true});
+  await admin.auth().revokeRefreshTokens(uid);
+  deletionCheck_((await deletionUser_(a)).disabled===true && (await marker.get()).val()===true &&
+    (await block.get()).data()?.blocked===true,'containment');
+  await accountManualDriveAssertLock_(uid);
+  await deletionGuard_(ref,j.lease,'prepared');
+  await ref.update({acceptedAt:Date.now(),workV3:'accepted',dueV3:Date.now(),lease:null,attemptsV3:0});
+}
+function deletionCrossPreview_(inventory) {
+  const preview=inventory.retention?.retainedCrossProductFinancialPreview;
+  deletionCheck_(preview?.mode==='preview_only' && preview.destructive===false &&
+    Array.isArray(preview.records) && preview.count===preview.records.length,'cross_preview');
+  const ids=new Set();
+  for(const record of preview.records){
+    const {documentId}=accountCrossProductRetentionIdentity_(record);
+    deletionCheck_(!ids.has(documentId),'cross_duplicate');
+    ids.add(documentId);
+  }
+  for(const [key,type] of [['saveMyDateOrders','smd_financial'],['scannerEntitlements','msiqr_entitlement_financial']]){
+    const c=inventory.classification?.[key];
+    deletionCheck_(c?.reviewRequired?.count===0,'cross_review');
+    deletionCheck_(c.retainFinancial?.count===preview.records.filter(r=>r.recordType===type).length,'cross_count');
+  }
+  return preview;
+}
+
+function deletionCrossDigest_(records) {
+  return accountDeletionPlanHash_(records.map(r=>accountRetentionRecordHash_(r)).sort());
+}
+
+async function deletionAuthorize_(req) {
+  deletionEnvironment_();
+  deletionCheck_(process.env['ACCOUNT_BACKGROUND_'+deletionLabel_()]==='enabled','disabled');
+  await requireValidAppCheck_(req);
+  deletionCheck_(req.body?.confirmation===deletionConsentV3_ && Object.keys(req.body).length===1,'consent');
+  const recent=await requireRecentAccountAuth_(req,900);
+  const {uid,authTime}=recent;
+  deletionCheck_(/^[A-Za-z0-9_-]{1,128}$/.test(uid) && Number.isSafeInteger(authTime) && authTime*1000<=Date.now()+60000,'recent_auth');
+  const ref=deletionJob_(uid),user=await admin.auth().getUser(uid);
+  const subject=deletionSubject_(user);
+  const at=Date.now(),lease=require('crypto').randomUUID();
+  const intent={version:36,uid,project:firebaseProjectId,subject,authTime,at,consent:deletionConsentV3_};
+  const block=admin.firestore().collection('accountDeletionBlocks').doc(uid);
+  const existing=await admin.firestore().runTransaction(async tx=>{
+    const old=(await tx.get(ref)).data();
+    if(old){
+      const prior=old.status==='requested'?deletionIntent_(ref,old):deletionValidate_(ref,old);
+      deletionCheck_(prior.subject===subject && old.acceptedAt,'existing_request');
+      return old;
+    }
+    deletionCheck_(!user.disabled && at-authTime*1000<=900000,'inactive');
+    tx.set(ref,{schemaVersion:2,status:'requested',sourceProjectId:firebaseProjectId,sourceUidHash:ref.id,
+      intent,createdAt:at,acceptedAt:at,destructive:false,workV3:'securing',lease,dueV3:at+720000,attemptsV3:0});
+    tx.set(block,{blocked:true});
+    return null;
+  });
+  if(existing) return user.disabled===true && (!!existing.containedAt || existing.status!=='requested');
+  // Consent and the Firestore denial are already durable. The lease covers a lost HTTP process.
+  let contained=false;
+  try { await deletionSecure_(intent); contained=true; }
+  catch { console.error('[deletionV3] containment queued',ref.id); }
+  try {
+    await admin.firestore().runTransaction(async tx=>{
+      const live=(await tx.get(ref)).data();
+      if(live?.status==='requested' && live.lease===lease)
+        tx.update(ref,{workV3:contained?'accepted':'securing',lease:null,dueV3:Date.now(),containedAt:contained?Date.now():null});
+    });
+  } catch { console.error('[deletionV3] intake lease recovery pending',ref.id); }
+  return contained;
+}
+function deletionIntent_(ref,j){
+  const a=j?.intent;
+  deletionCheck_(j.status==='requested' && j.destructive===false && a?.version===36 &&
+    a.consent===deletionConsentV3_ && a.project===firebaseProjectId && j.sourceProjectId===firebaseProjectId &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(a.uid) && ref.id===accountSha256_(a.uid) && ref.id===j.sourceUidHash &&
+    /^[a-f0-9]{64}$/.test(a.subject) && Number.isSafeInteger(a.authTime) && a.authTime>0 &&
+    Number.isSafeInteger(a.at) && a.at===j.createdAt && a.at===j.acceptedAt && a.at<=Date.now()+60000 &&
+    a.at>=a.authTime*1000-60000 && a.at-a.authTime*1000<=900000,'invalid_intent');
+  return a;
+}
+async function deletionSecure_(a){
+  const uid=a.uid;
+  const u=await deletionUser_(a);
+  const marker=admin.database().ref('accountDeletionBlocks/'+uid);
+  const block=admin.firestore().collection('accountDeletionBlocks').doc(uid);
+  const results=await Promise.allSettled([marker.set(true),block.set({blocked:true}),
+    u.disabled?Promise.resolve():admin.auth().updateUser(uid,{disabled:true})]);
+  await admin.auth().revokeRefreshTokens(uid);
+  if(results.some(r=>r.status==='rejected') || !(await deletionUser_(a)).disabled ||
+    (await marker.get()).val()!==true || (await block.get()).data()?.blocked!==true) throw Error('containment_pending');
+}
+async function deletionPrepareAccepted_(ref,j){
+  const intent=deletionIntent_(ref,j),{uid,subject,authTime,at}=intent;
+  await deletionSecure_(intent);
+  await acquireAccountDeletionWriteLock_(uid);
+  await accountManualDriveAssertLock_(uid);
+  const hold=(await admin.database().ref('legalHolds/'+uid).get()).val();
+  deletionCheck_(!hold || (hold.active!==true && String(hold.status||'').trim().toLowerCase()!=='active'),'legal_hold');
+  await deletionGuard_(ref,j.lease,'requested');
+  await deletionBilling_(uid,ref,j);
+  const archive=await deletionArchive_(uid,deletionResult_);
+  deletionCheck_(archive.archivePersisted===true && !archive.deletionBlocked,'retention');
+  const first=await buildAccountDeletionInventory_(uid,true);
+  const preview=deletionCrossPreview_(first.inventory);
+  const digest=deletionCrossDigest_(preview.records);
+  const prior=first.inventory.retention.retainedCrossProductFinancialVerification;
+  if(prior?.verified!==true){
+    deletionCheck_(prior?.conflictCount===0 && prior.unexpectedCount===0 && prior.missingCount>0,'cross_conflict');
+    const saved=await persistCrossProductRetentionArchive_(uid,preview);
+    deletionCheck_(saved.ok===true && saved.archivePersisted===true,'cross_archive');
+  }
+  const build=async snapshot=>{
+    const current=snapshot || await buildAccountDeletionInventory_(uid,true);
+    const fresh=deletionCrossPreview_(current.inventory);
+    deletionCheck_(current.inventory.retention.retainedCrossProductFinancialVerification?.verified===true &&
+      deletionCrossDigest_(fresh.records)===digest,'cross_readback');
+    const plan=await buildAccountDeletionPlan_(uid,current);
+    plan.crossRetentionDigest=digest;
+    return plan;
+  };
+  const pre=await build(prior.verified ? first : null);
+  deletionCheck_(pre.eligibleForDeletion===true && accountManualDrivePlan_(pre),'preflight');
+  const plan=await build();
+  deletionCheck_(plan.eligibleForDeletion===true && accountManualDrivePlan_(plan) &&
+    (await verifyFrozenAccountRetentionArchive_(uid,plan)).verified===true,'locked_inventory');
+  deletionCheck_((await deletionUser_(intent)).disabled===true,'containment');
+  await deletionGuard_(ref,j.lease,'requested');
+  const authorization={version:3,uid,project:firebaseProjectId,subject,authTime,at,consent:deletionConsentV3_,
+    planHash:accountDeletionPlanHash_(plan),manifestHash:plan.operations.googleDrive.candidateManifestHash};
+  const prepared=await prepareAccountDeletionJob_(uid,plan,{authorization,workV3:'accepted',
+    acceptedAt:at,lease:null,dueV3:Date.now(),attemptsV3:0},j);
+  deletionCheck_(prepared.created===true,'duplicate');
+}
+// Stripe calls are confined to the worker. Never trust a browser-supplied session.
+function deletionStripePath_(s,uid){
+  const m=s.metadata||{},product=m.product||'invitation';
+  const [id,root]=product==='savemydate'?[m.orderId,'saveMyDateOrders']:
+    product==='msiqrcode'?[m.entitlementId,'scannerEntitlements/'+uid]:
+    product==='invitation'?[m.ticketId,'tickets']:[null,null];
+  deletionCheck_(m.ownerUid===uid && m.firebaseProjectId===firebaseProjectId &&
+    typeof id==='string' && /^[a-zA-Z0-9_-]{1,180}$/.test(id) && s.client_reference_id===id &&
+    s.mode==='payment' && /^cs_(test|live)_[A-Za-z0-9]+$/.test(s.id),'stripe_identity');
+  return root+'/'+id;
+}
+async function deletionStripeSession_(api,s,uid,live,guard,expectedPath){
+  const path=deletionStripePath_(s,uid);
+  deletionCheck_(s.livemode===live && s.id.startsWith(live?'cs_live_':'cs_test_') &&
+    (!expectedPath || path===expectedPath),'stripe_binding');
+  const row=(await admin.database().ref(path).get()).val();
+  deletionCheck_(row && row.ownerUid===uid,'stripe_source');
+  if(s.status==='open'){
+    deletionCheck_(s.payment_status==='unpaid','stripe_open_state');
+    await guard();
+    const expired=await api.expire(s.id);
+    deletionCheck_(expired.id===s.id && expired.livemode===live && deletionStripePath_(expired,uid)===path &&
+      expired.status==='expired' && expired.payment_status==='unpaid','stripe_expiry');
+    return;
+  }
+  if(s.status==='expired' && s.payment_status==='unpaid') return;
+  const p=row.payment||{};
+  deletionCheck_(s.status==='complete' && s.payment_status==='paid' &&
+    p.checkoutSessionId===s.id && p.status==='paid' && Number.isSafeInteger(s.amount_total) &&
+    Number(p.amountPaidMinor)===s.amount_total && !!s.currency && String(p.currency||'').toLowerCase()===s.currency &&
+    !!p.paymentRef && [s.id,s.payment_intent].includes(p.paymentRef),'stripe_reconcile');
+}
+async function deletionBilling_(uid,ref,j){
+  const key=STRIPE_SECRET_KEY.value(),mode=computeStripeModeSafety_(key);
+  const live=mode==='stripe_live';
+  deletionCheck_((!live || deletionLabel_()==='PROD') && String(key).startsWith(live?'sk_live_':'sk_test_'),'stripe_mode');
+  const api=stripeFactory(key).checkout.sessions;
+  const guard=async()=>{
+    await deletionGuard_(ref,j.lease,'requested');
+    await accountManualDriveAssertLock_(uid);
+    deletionCheck_((await deletionUser_(j.intent)).disabled===true,'identity_changed');
+  };
+  const seen=new Map();
+  // Include superseded links and recent completion races. Never store other customers' sessions.
+  for(const query of [{status:'open'},{created:{gte:Math.floor(j.acceptedAt/1000)-93600}}]){
+    let cursor;
+    for(let page=0;;page++){
+      deletionCheck_(page<50,'stripe_page_limit');
+      const list=await api.list({...query,limit:100,...(cursor?{starting_after:cursor}:{})});
+      deletionCheck_(Array.isArray(list.data) && typeof list.has_more==='boolean','stripe_list');
+      for(const s of list.data){
+        if(s.metadata?.ownerUid!==uid || (s.metadata.firebaseProjectId && s.metadata.firebaseProjectId!==firebaseProjectId)) continue;
+        await deletionStripeSession_(api,s,uid,live,guard);
+        seen.set(s.id,deletionStripePath_(s,uid));
+      }
+      if(!list.has_more) break;
+      const next=list.data.at(-1)?.id;
+      deletionCheck_(next && next!==cursor,'stripe_cursor');cursor=next;
+    }
+  }
+  const db=admin.database();
+  const tickets=(await db.ref('tickets').orderByChild('ownerUid').equalTo(uid).get()).val()||{};
+  const orders=(await db.ref('saveMyDateOrdersByUid/'+uid).get()).val()||{};
+  const qr=(await db.ref('scannerEntitlements/'+uid).get()).val()||{};
+  async function check(path,row){
+    if(!row)return;
+    const p=row.payment||{},id=p.checkoutSessionId||row.access?.checkoutSessionId;
+    const states=[p.status,row.paymentStatus,row.access?.paymentStatus];
+    if(!id){
+      deletionCheck_(!states.some(v=>['checkout_created','checkout_completed_unpaid'].includes(v)),'stripe_missing_session');
+      return;
+    }
+    deletionCheck_(typeof id==='string' && /^cs_(test|live)_[A-Za-z0-9]+$/.test(id) && row.ownerUid===uid,'stripe_binding');
+    if(seen.has(id)){deletionCheck_(seen.get(id)===path,'stripe_binding');return;}
+    if(p.status==='paid' && p.paymentRef && Number(p.amountPaidMinor)>0 && p.stripePaymentStatus==='paid') return;
+    const s=await api.retrieve(id);
+    deletionCheck_(s.id===id,'stripe_binding');
+    await deletionStripeSession_(api,s,uid,live,guard,path);
+  }
+  for(const [id,row] of Object.entries(tickets))await check('tickets/'+id,row);
+  for(const id of Object.keys(orders)){
+    const path='saveMyDateOrders/'+id;
+    await check(path,(await db.ref(path).get()).val());
+  }
+  for(const [id,row] of Object.entries(qr))await check('scannerEntitlements/'+uid+'/'+id,row);
+}
+async function deletionAlert_(ref){
+  const fs=admin.firestore();
+  const notice=await fs.runTransaction(async tx=>{
+    const j=(await tx.get(ref)).data();
+    if(j?.workV3!=='review' || j.reviewNoticeV36 || j.sourceProjectId!==firebaseProjectId ||
+       j.sourceUidHash!==ref.id || !/^[0-9a-f]{64}$/.test(ref.id))return;
+    tx.update(ref,{reviewPendingV36:false,reviewNoticeV36:'claimed'});
+    return String(j.reasonV3||'review').replace(/[^a-zA-Z0-9_-]/g,'').slice(0,60);
+  });
+  if(!notice)return;
+  try{
+    const result=await sendSupportEmail({to:accountManualDriveRecipient_(),
+      subject:'[MSI '+deletionLabel_()+'] Account deletion requires review',
+      html:'<p>An account deletion requires administrative review.</p><p>Firestore reference: accountDeletionJobs/'+ref.id+'</p><p>Reason: '+notice+'</p><p>Resolve the cause and requeue only after verification. Do not remove access blocks or retention records.</p>'});
+    if(!result?.data?.id)throw Error('unconfirmed');
+    await ref.update({reviewNoticeV36:'submitted'});
+  }catch{console.error('[deletionV3] review notification uncertain',ref.id);}
+}
+exports.requestAccountDeletionV3=onRequestV2({region:REGION,cors:false,memory:'1GiB',timeoutSeconds:540,concurrency:1,maxInstances:3},async(req,res)=>{
+  if(handleCors_(req,res)) return;
+  if(req.method!=='POST') return res.status(405).json({ok:false});
+  try {
+    const blocked=await deletionAuthorize_(req);
+    return res.status(202).json({ok:true,accepted:true,durable:true,accessBlocked:blocked===true});
+  } catch(e) {
+    console.error('[deletionV3] request unconfirmed',e.review||e.code||'request_error');
+    return res.status([400,401,403,409,503].includes(e.statusCode)?e.statusCode:503).json({ok:false});
+  }
+});
+// Shared stage bodies retain their original HTTP error/result contract.
+const deletionResult_={status(code){return {json(value){
+  if(code!==200 || value?.ok!==true) throw Object.assign(new Error('stage_failed'),{statusCode:code});
+  return value;
+}}}};
+async function deletionFinish_(ref,j,a) {
+  const uid=a.uid;
+  deletionCheck_(j.rtdbPathHash===accountSha256_(JSON.stringify(accountDeletionRtdbPathsFromPlan_(j.executionPlan))),'rtdb_hash');
+  const verification=await verifyFrozenDeletionBeforeAuth_(uid,j);
+  deletionCheck_(verification.verified===true && verification.retention.verified===true &&
+    verification.googleDrive.handoverVerified===true,'final_checks');
+  const prior=j.status==='auth_deleting';
+  const binding=accountSha256_(JSON.stringify([a.uid,a.subject,a.at,a.planHash,a.manifestHash]));
+  deletionCheck_(prior ? j.authAttemptV3===binding && j.authDeletionStartedAt>=j.acceptedAt :
+    j.status==='drive_handover_ready' && !j.authAttemptV3,'attempt');
+  const user=await deletionUser_(a,prior);
+  deletionCheck_(!user || user.disabled===true,'access_restored');
+  await deletionGuard_(ref,j.lease,j.status);
+  const started=prior?j.authDeletionStartedAt:Date.now();
+  if(!prior) await ref.update({status:'auth_deleting',authAttemptV3:binding,authDeletionStartedAt:started,preAuthVerifiedAt:started});
+  if(user) {
+    const live=await deletionUser_(a,true);
+    if(live) {
+      deletionCheck_(live.disabled===true,'access_restored');
+      await admin.auth().deleteUser(uid);
+    }
+  }
+  deletionCheck_(!(await deletionUser_(a,true)),'auth_still_present');
+  await deletionGuard_(ref,j.lease,'auth_deleting');
+  const now=Date.now();
+  // Durable outbox survives an RTDB failure after the Firestore audit replaces the plan.
+  // Keep the UID-indexed denial records through the stale-token window.
+  await admin.firestore().collection('accountDeletionBlocks').doc(uid).update({releaseAfter:now+7200000,reference:ref.id});
+  await ref.set({schemaVersion:1,policyVersion:ACCOUNT_LIFECYCLE_POLICY_VERSION_,sourceProjectId:firebaseProjectId,
+    sourceUidHash:ref.id,planHash:j.planHash,manifestHash:a.manifestHash,driveCleanupReference:ref.id,
+    status:'completed',destructive:true,createdAt:j.createdAt,acceptedAt:j.acceptedAt,consent:a.consent,authorizedAt:a.at,
+    executionStartedAt:j.executionStartedAt,rtdbDeletedAt:j.rtdbDeletedAt,firestoreDeletedAt:j.firestoreDeletedAt,
+    storageDeletedAt:j.storageDeletedAt,authDeletionStartedAt:started,authDeletedAt:now,completedAt:now,updatedAt:now,
+    summary:{tickets:j.summary.tickets,rtdbPathCount:verification.rtdb.plannedCount,
+      firestoreDocumentCount:verification.firestore.plannedCount,storageObjectCount:verification.storage.plannedCount,
+      retainedCrossProductFinancialRecordCount:verification.retention.crossProductCount,
+      retainedFinancialRecordCount:verification.retention.matchedCount},
+    hashes:{rtdbPathHash:j.rtdbPathHash,firestorePathHash:j.firestoreSubmissionDocPathHash,storageManifestHash:j.storageDeletionManifestHash},
+    verification:{operationalDataRemaining:0,retainedFinancialArchiveVerified:true,googleDriveClear:verification.googleDrive.clear,
+      handoverVerified:true,firebaseAuthDeleted:true},retentionStatus:'minimal_deletion_audit',retentionReason:'account_deletion_audit',
+    manualDriveCleanupPending:verification.googleDrive.manualCleanupPending,reviewRequired:j.executionPlan.operations.googleDrive.candidateManifest.reviewRequired,
+    workV3:'closure_sync',dueV3:now,attemptsV3:0});
+}
+async function deletionSync_(ref,j) {
+  deletionCheck_(j.sourceProjectId===firebaseProjectId && j.sourceUidHash===ref.id && j.verification?.firebaseAuthDeleted===true &&
+    j.verification.retainedFinancialArchiveVerified===true && j.authDeletedAt && j.consent===deletionConsentV3_,'audit');
+  const drive=accountManualDriveRef_(ref.id);
+  const now=Date.now();
+  function valid(r) {
+    if(!r || r.sourceUidHash!==ref.id || r.sourceProjectId!==firebaseProjectId || r.planHash!==j.planHash ||
+       r.manifestHash!==j.manifestHash || r.reviewRequired!==j.reviewRequired) return false;
+    if(j.reviewRequired) {
+      accountCleanupAdminRecord_(ref.id,r);
+      return r.accessState==='verified';
+    }
+    return r.readyAt && r.accessState==='not_required' && r.cleanupState==='not_required' &&
+      (r.manifestJson ? accountSha256_(r.manifestJson)===j.manifestHash : r.accountClosedAt && r.manifestMinimizedAt);
+  }
+  const result=await drive.transaction(r=>{
+    if(!valid(r)) return r;
+    const updated={...r,accountClosedAt:r.accountClosedAt||j.authDeletedAt,updatedAt:now};
+    if(r.cleanupState!=='pending' && !r.manifestMinimizedAt)
+      Object.assign(updated,{manifestJson:null,manifestMinimizedAt:now,manifestMinimizedBy:'deletionV3',manifestMinimizationId:j.manifestHash});
+    return updated;
+  },undefined,false);
+  const r=result.snapshot.val();
+  deletionCheck_(result.committed && valid(r) && r.accountClosedAt===j.authDeletedAt,'closure_sync');
+  return r.cleanupState==='pending'?'physical_pending':'done';
+}
+async function deletionStep_(ref,j) {
+  if(j.status==='requested') return deletionPrepareAccepted_(ref,j);
+  if(j.status==='completed') return deletionSync_(ref,j);
+  const a=deletionValidate_(ref,j),uid=a.uid;
+  await accountManualDriveAssertLock_(uid);
+  const hold=(await admin.database().ref('legalHolds/'+uid).get()).val();
+  deletionCheck_(!hold || (hold.active!==true && String(hold.status||'').trim().toLowerCase()!=='active'),'legal_hold');
+  if(!j.acceptedAt) {
+    deletionCheck_(j.status==='prepared','unaccepted_stage');
+    await deletionContain_(ref,j);
+    return;
+  }
+  const user=await deletionUser_(a,j.status==='auth_deleting');
+  deletionCheck_((!user||user.disabled===true) && j.acceptedAt>=a.at &&
+    (await admin.database().ref('accountDeletionBlocks/'+uid).get()).val()===true &&
+    (await admin.firestore().collection('accountDeletionBlocks').doc(uid).get()).data()?.blocked===true,'containment');
+  deletionCheck_((await verifyFrozenAccountRetentionArchive_(uid,j.executionPlan)).verified===true,'retention');
+  await deletionGuard_(ref,j.lease,j.status);
+  switch(j.status) {
+    case 'prepared': case 'executing_rtdb': await deletionRtdb_(uid,deletionResult_);break;
+    case 'rtdb_deleted': case 'executing_firestore': await deletionFirestore_(uid,deletionResult_);break;
+    case 'firestore_deleted': case 'executing_storage': await deletionStorage_(uid,deletionResult_);break;
+    case 'storage_deleted': {
+      const result=await advanceAccountManualDriveHandover_(uid,ref,j);
+      if(result.driveCleanupPending) return 'waiting_access';
+      break;
+    }
+    case 'drive_handover_ready': case 'auth_deleting': await deletionFinish_(ref,j,a);return;
+    default: deletionCheck_(false,'stage');
+  }
+  return 'queued';
+}
+async function deletionProcess_(ref) {
+  const fs=admin.firestore(),lease=require('crypto').randomUUID();
+  const job=await fs.runTransaction(async tx=>{
+    const j=(await tx.get(ref)).data(),now=Date.now();
+    if(!j || !Number.isSafeInteger(j.dueV3) || j.dueV3>now) return;
+    if(j.attemptsV3>=7) {
+      tx.update(ref,{workV3:'review',reviewPendingV36:true,reasonV3:'attempt_limit',dueV3:admin.firestore.FieldValue.delete(),lease:null});
+      return;
+    }
+    const patch={lease,dueV3:now+720000,attemptsV3:(j.attemptsV3||0)+1};
+    tx.update(ref,patch);
+    return {...j,...patch};
+  });
+  if(!job) return deletionAlert_(ref);
+  let state,reason=null;
+  try { state=await deletionStep_(ref,job); }
+  catch(e) {
+    reason=e.review||('stage_'+job.status+'_'+String(e.code||e.statusCode||'error').slice(0,40));
+    state=e.review||job.attemptsV3>=7?'review':'retry';
+    console.error('[deletionV3]',ref.id,state,reason);
+  }
+  if(!state) return;
+  await fs.runTransaction(async tx=>{
+    const live=(await tx.get(ref)).data();
+    if(live?.lease!==lease) return;
+    const retry=state==='retry',done=state==='done',pending=state==='physical_pending';
+    const delay=retry?Math.min(3600000,60000*2**(job.attemptsV3-1)):pending?3600000:state==='waiting_access'?180000:0;
+    tx.update(ref,{workV3:state,reasonV3:reason,...(state==='review'?{reviewPendingV36:true}:{}),lease:null,attemptsV3:retry?job.attemptsV3:0,
+      ...(done||pending?{manualDriveCleanupPending:pending}:{}),
+      dueV3:done||state==='review'?admin.firestore.FieldValue.delete():Date.now()+delay});
+  });
+  if(state==='review')await deletionAlert_(ref);
+}
+async function deletionRetireBlock_(block) {
+  const marker=block.data(),uid=block.id;
+  deletionCheck_(marker.blocked===true && marker.reference===accountSha256_(uid) &&
+    Number.isSafeInteger(marker.releaseAfter) && Date.now()>=marker.releaseAfter,'marker');
+  const audit=(await deletionJob_(uid).get()).data();
+  deletionCheck_(audit?.status==='completed' && audit.sourceProjectId===firebaseProjectId &&
+    audit.sourceUidHash===marker.reference && audit.verification?.firebaseAuthDeleted===true &&
+    audit.authDeletedAt+7200000<=Date.now(),'closure');
+  try { await admin.auth().getUser(uid);return; }
+  catch(e) { if(e.code!=='auth/user-not-found') throw e; }
+  await admin.database().ref('accountDeletionBlocks/'+uid).remove();
+  await block.ref.delete();
+}
+exports.continueAccountDeletionV3=onRetentionSchedule({region:REGION,secrets:[STRIPE_SECRET_KEY],schedule:'* * * * *',timeZone:'Etc/UTC',
+  timeoutSeconds:540,memory:'1GiB',maxInstances:1,concurrency:1,retryCount:0},async()=>{
+  deletionEnvironment_();
+  const due=await admin.firestore().collection('accountDeletionJobs').where('dueV3','<=',Date.now()).orderBy('dueV3').limit(1).get();
+  for(const doc of due.docs) await deletionProcess_(doc.ref);
+  const alerts=await admin.firestore().collection('accountDeletionJobs').where('reviewPendingV36','==',true).limit(5).get();
+  for(const doc of alerts.docs)await deletionAlert_(doc.ref);
+  const expired=await admin.firestore().collection('accountDeletionBlocks').where('releaseAfter','<=',Date.now()).limit(5).get();
+  for(const block of expired.docs) {
+    try { await deletionRetireBlock_(block); }
+    catch(e) { console.error('[deletionV3] block retirement pending',e.review||e.code||'retry'); }
+  }
+});
+
+async function deletionRtdb_(uid,res) {
+        const uidHash =
+          accountSha256_(
+            uid
+          );
+
+
+        const fs =
+          admin.firestore();
+
+
+        const jobRef =
+          fs
+            .collection(
+              "accountDeletionJobs"
+            )
+            .doc(uidHash);
+
+
+        let jobSnap =
+          await jobRef.get();
+
+
+        if (
+          !jobSnap.exists
+        ) {
+
+          return res
+            .status(404)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Prepared account deletion job was not found.",
+
+            });
+        }
+
+
+        let job =
+          jobSnap.data() || {};
+
+
+        const jobUidHash =
+          String(
+            job.sourceUidHash || ""
+          ).trim();
+
+
+        if (
+          jobUidHash !==
+          uidHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job ownership verification failed.",
+
+            });
+        }
+
+
+        const sourceProjectId =
+          String(
+            job.sourceProjectId || ""
+          ).trim();
+
+
+        if (
+          sourceProjectId !==
+          firebaseProjectId
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job project verification failed.",
+
+            });
+        }
+
+
+        const frozenPlan =
+          job.executionPlan;
+
+
+        if (
+          !frozenPlan ||
+          frozenPlan
+            ?.eligibleForDeletion !== true ||
+          frozenPlan
+            ?.destructive !== false
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion plan is invalid or not eligible.",
+
+            });
+        }
+
+
+        const frozenPlanHash =
+          accountDeletionPlanHash_(
+            frozenPlan
+          );
+
+
+        const storedPlanHash =
+          String(
+            job.planHash || ""
+          ).trim();
+
+
+        if (
+          frozenPlanHash !==
+          storedPlanHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion-plan hash verification failed.",
+
+            });
+        }
+
+
+        let jobStatus =
+          String(
+            job.status || ""
+          ).trim();
+
+
+        // ======================================================
+        // IDEMPOTENT ALREADY-COMPLETE RESULT
+        // ======================================================
+
+        if (
+          [
+            "rtdb_deleted",
+            "executing_firestore",
+            "firestore_deleted",
+            "executing_storage",
+            "storage_deleted",
+            "executing_drive",
+            "drive_deleted",
+            "drive_handover_ready",
+            "auth_deleting",
+            "operational_deleted",
+            "auth_pending",
+            "completed",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          // ADD — A delayed/in-flight writer can recreate an exact frozen RTDB
+          // path after the initial atomic delete and after the job advances.
+          // Reconcile only the immutable, validated paths from this job's
+          // frozen plan. Never move the durable job status backwards.
+          const reconciliationPaths =
+            accountDeletionRtdbPathsFromPlan_(
+              frozenPlan
+            );
+
+
+          validateAccountDeletionRtdbPaths_(
+            reconciliationPaths
+          );
+
+
+          if (
+            reconciliationPaths.length > 0
+          ) {
+            const reconciliationUpdates = {};
+
+
+            for (
+              const path
+              of reconciliationPaths
+            ) {
+              reconciliationUpdates[path] =
+                null;
+            }
+
+
+            await rtdb
+              .ref()
+              .update(
+                reconciliationUpdates
+              );
+          }
+
+
+          const remainingAfterReconciliation =
+            await accountExistingRtdbPaths_(
+              reconciliationPaths
+            );
+
+
+          await jobRef.update({
+            updatedAt:
+              Date.now(),
+            rtdbLastReconciledAt:
+              Date.now(),
+            rtdbReconciliationCount:
+              admin.firestore.FieldValue.increment(
+                1
+              ),
+            rtdbRemainingAfterReconciliation:
+              remainingAfterReconciliation.length,
+          });
+
+
+          if (
+            remainingAfterReconciliation.length > 0
+          ) {
+            return res
+              .status(409)
+              .json({
+                ok: false,
+                destructive: true,
+                rtdbDeleted: false,
+                retryable: true,
+                error:
+                  "Exact frozen RTDB paths are still settling after reconciliation.",
+                remainingCount:
+                  remainingAfterReconciliation.length,
+                status:
+                  jobStatus,
+              });
+          }
+
+          return res
+            .status(200)
+            .json({
+
+              ok: true,
+
+              destructive:
+                true,
+
+              rtdbDeleted:
+                true,
+
+              alreadyCompleted:
+                true,
+
+              reconciled:
+                true,
+
+              writesPerformed:
+                reconciliationPaths.length,
+
+              status:
+                jobStatus,
+
+            });
+        }
+
+
+        if (
+          ![
+            "prepared",
+            "executing_rtdb",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                `Deletion job is in unsupported state: ${jobStatus}`,
+
+            });
+        }
+
+
+        // ======================================================
+        // LAST LIVE REVALIDATION
+        //
+        // Only while status is still "prepared".
+        //
+        // Once RTDB execution has begun, retries use the frozen
+        // plan because live data may already be disappearing.
+        // ======================================================
+
+        if (
+          jobStatus ===
+          "prepared"
+        ) {
+
+          const currentInventory =
+            await buildAccountDeletionInventory_(uid, accountManualDrivePlan_(frozenPlan));
+
+
+          const currentPlan =
+            await buildAccountDeletionPlan_(
+              uid,
+              currentInventory,
+              frozenPlan?.operations?.googleDrive?.action || 'none'
+            );
+
+
+          if (
+            currentPlan
+              ?.eligibleForDeletion !== true
+          ) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Account is no longer eligible for deletion.",
+
+                blockers:
+                  Array.isArray(
+                    currentPlan
+                      ?.blockers
+                  )
+                    ? currentPlan.blockers
+                    : [],
+
+              });
+          }
+
+
+          if(frozenPlan.crossRetentionDigest!==undefined){
+            const latest=deletionCrossPreview_(currentInventory.inventory);
+            deletionCheck_(currentInventory.inventory.retention.retainedCrossProductFinancialVerification?.verified===true,'cross_recheck');
+            currentPlan.crossRetentionDigest=deletionCrossDigest_(latest.records);
+          }
+          const currentPlanHash =
+            accountDeletionPlanHash_(
+              currentPlan
+            );
+
+
+          if (
+            currentPlanHash !==
+            storedPlanHash
+          ) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Account data changed after deletion preparation. Prepare a new deletion plan.",
+
+              });
+          }
+        }
+
+
+        // ======================================================
+        // EXTRACT + VALIDATE EXACT RTDB PATHS
+        // ======================================================
+
+        if (accountManualDrivePlan_(frozenPlan)) {
+          await ensureAccountManualDriveRequest_(uid, job);
+        }
+
+        const rtdbPaths =
+          accountDeletionRtdbPathsFromPlan_(
+            frozenPlan
+          );
+
+
+        validateAccountDeletionRtdbPaths_(
+          rtdbPaths
+        );
+
+
+        const rtdbPathHash =
+          accountSha256_(
+            JSON.stringify(
+              rtdbPaths
+            )
+          );
+
+
+        // ======================================================
+        // CLAIM EXECUTION
+        //
+        // Transaction protects against competing calls.
+        // ======================================================
+
+        const claimResult =
+          await fs.runTransaction(
+
+            async (tx) => {
+
+              const snap =
+                await tx.get(
+                  jobRef
+                );
+
+
+              if (!snap.exists) {
+
+                const err =
+                  new Error(
+                    "Deletion job disappeared before execution."
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+
+
+              const current =
+                snap.data() || {};
+
+
+              const currentStatus =
+                String(
+                  current.status || ""
+                ).trim();
+
+
+              if (
+                currentStatus ===
+                "rtdb_deleted"
+              ) {
+
+                return {
+                  alreadyCompleted:
+                    true,
+                };
+              }
+
+
+              if (
+                ![
+                  "prepared",
+                  "executing_rtdb",
+                ].includes(
+                  currentStatus
+                )
+              ) {
+
+                const err =
+                  new Error(
+                    `Deletion job cannot enter RTDB execution from state: ${currentStatus}`
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+
+
+              if (
+                String(
+                  current.planHash || ""
+                ).trim() !==
+                storedPlanHash
+              ) {
+
+                const err =
+                  new Error(
+                    "Deletion job plan hash changed before execution."
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+
+
+              if (
+                currentStatus ===
+                "prepared"
+              ) {
+
+                tx.update(
+                  jobRef,
+                  {
+
+                    status:
+                      "executing_rtdb",
+
+                    executionStartedAt:
+                      Date.now(),
+
+                    updatedAt:
+                      Date.now(),
+
+                    rtdbPathCountPlanned:
+                      rtdbPaths.length,
+
+                    rtdbPathHash,
+
+                  }
+                );
+              }
+
+
+              return {
+                alreadyCompleted:
+                  false,
+              };
+            }
+          );
+
+
+        if (
+          claimResult
+            ?.alreadyCompleted === true
+        ) {
+
+          return res
+            .status(200)
+            .json({
+
+              ok: true,
+
+              destructive:
+                true,
+
+              rtdbDeleted:
+                true,
+
+              alreadyCompleted:
+                true,
+
+              writesPerformed:
+                0,
+
+              status:
+                "rtdb_deleted",
+
+            });
+        }
+
+
+        // ======================================================
+        // ATOMIC RTDB MULTI-LOCATION DELETE
+        // ======================================================
+
+        if (
+          rtdbPaths.length > 0
+        ) {
+
+          const updates = {};
+
+
+          for (
+            const path
+            of rtdbPaths
+          ) {
+
+            updates[path] =
+              null;
+          }
+
+
+          await rtdb
+            .ref()
+            .update(
+              updates
+            );
+        }
+
+
+        // ======================================================
+        // MARK STAGE COMPLETE
+        // ======================================================
+
+        await jobRef.update({
+
+          status:
+            "rtdb_deleted",
+
+          rtdbDeletedAt:
+            Date.now(),
+
+          updatedAt:
+            Date.now(),
+
+          rtdbPathCountDeleted:
+            rtdbPaths.length,
+
+          rtdbPathHash,
+
+        });
+
+
+        console.log(
+
+          "[accountDeletion][executeRtdb] completed",
+
+          {
+
+            projectId:
+              firebaseProjectId,
+
+            rtdbPathCount:
+              rtdbPaths.length,
+
+            planHash:
+              storedPlanHash,
+
+          }
+
+        );
+
+
+        return res
+          .status(200)
+          .json({
+
+            ok: true,
+
+            destructive:
+              true,
+
+            rtdbDeleted:
+              true,
+
+            alreadyCompleted:
+              false,
+
+            rtdbPathCount:
+              rtdbPaths.length,
+
+            rtdbPathHash,
+
+            retainedFinancialArchiveDeleted:
+              false,
+
+            firestoreDeleted:
+              false,
+
+            storageDeleted:
+              false,
+
+            authDeleted:
+              false,
+
+            status:
+              "rtdb_deleted",
+
+          });
+
+
+}
+
+async function deletionFirestore_(uid,res) {
+        const uidHash =
+          accountSha256_(
+            uid
+          );
+
+
+        const fs =
+          admin.firestore();
+
+
+        const jobRef =
+          fs
+            .collection(
+              "accountDeletionJobs"
+            )
+            .doc(uidHash);
+
+
+        let jobSnap =
+          await jobRef.get();
+
+
+        if (
+          !jobSnap.exists
+        ) {
+
+          return res
+            .status(404)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Prepared account deletion job was not found.",
+
+            });
+        }
+
+
+        let job =
+          jobSnap.data() || {};
+
+
+        if (
+          String(
+            job.sourceUidHash || ""
+          ).trim() !==
+          uidHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job ownership verification failed.",
+
+            });
+        }
+
+
+        if (
+          String(
+            job.sourceProjectId || ""
+          ).trim() !==
+          firebaseProjectId
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job project verification failed.",
+
+            });
+        }
+
+
+        const frozenPlan =
+          job.executionPlan;
+
+
+        if (
+          !frozenPlan ||
+          frozenPlan
+            ?.eligibleForDeletion !== true
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion plan is invalid.",
+
+            });
+        }
+
+
+        const storedPlanHash =
+          String(
+            job.planHash || ""
+          ).trim();
+
+
+        const calculatedPlanHash =
+          accountDeletionPlanHash_(
+            frozenPlan
+          );
+
+
+        if (
+          !storedPlanHash ||
+          storedPlanHash !==
+          calculatedPlanHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion-plan hash verification failed.",
+
+            });
+        }
+
+
+        let jobStatus =
+          String(
+            job.status || ""
+          ).trim();
+
+
+        // ======================================================
+        // IDEMPOTENT COMPLETION
+        // ======================================================
+
+        if (
+          [
+            "firestore_deleted",
+            "executing_storage",
+            "storage_deleted",
+            "executing_drive",
+            "drive_deleted",
+            "drive_handover_ready",
+            "auth_deleting",
+            "operational_deleted",
+            "auth_pending",
+            "completed",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          return res
+            .status(200)
+            .json({
+
+              ok: true,
+
+              destructive:
+                true,
+
+              firestoreOperationalDeleted:
+                true,
+
+              alreadyCompleted:
+                true,
+
+              writesPerformed:
+                0,
+
+              status:
+                jobStatus,
+
+            });
+        }
+
+
+        if (
+          ![
+            "rtdb_deleted",
+            "executing_firestore",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                `Firestore deletion cannot run from state: ${jobStatus}`,
+
+            });
+        }
+
+
+        // ======================================================
+        // RETAINED FINANCIAL ARCHIVE MUST STILL BE HEALTHY
+        // ======================================================
+
+        const retentionBefore =
+          await verifyFrozenAccountRetentionArchive_(
+            uid,
+            frozenPlan
+          );
+
+
+        if (
+          retentionBefore
+            ?.verified !== true
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Retained financial archive verification failed before Firestore deletion.",
+
+              retentionVerification:
+                retentionBefore,
+
+            });
+        }
+
+
+        let submissionPaths = [];
+
+
+        // ======================================================
+        // FIRST EXECUTION:
+        // Resolve exact ticket_submissions docs and freeze them.
+        // ======================================================
+
+        if (
+          jobStatus ===
+          "rtdb_deleted"
+        ) {
+
+          const resolved =
+            await resolveFrozenTicketSubmissionPaths_(
+              frozenPlan
+            );
+
+
+          submissionPaths =
+            resolved.paths;
+
+
+          validateAccountDeletionFirestorePaths_(
+            submissionPaths
+          );
+
+
+          const submissionPathHash =
+            accountSha256_(
+              JSON.stringify(
+                submissionPaths
+              )
+            );
+
+
+          await fs.runTransaction(
+
+            async (tx) => {
+
+              const snap =
+                await tx.get(
+                  jobRef
+                );
+
+
+              if (!snap.exists) {
+
+                const err =
+                  new Error(
+                    "Deletion job disappeared before Firestore execution."
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+
+
+              const current =
+                snap.data() || {};
+
+
+              const currentStatus =
+                String(
+                  current.status || ""
+                ).trim();
+
+
+              if (
+                currentStatus ===
+                "rtdb_deleted"
+              ) {
+
+                tx.update(
+                  jobRef,
+                  {
+
+                    status:
+                      "executing_firestore",
+
+                    firestoreExecutionStartedAt:
+                      Date.now(),
+
+                    updatedAt:
+                      Date.now(),
+
+                    firestoreSubmissionDocPaths:
+                      submissionPaths,
+
+                    firestoreSubmissionDocPathHash:
+                      submissionPathHash,
+
+                    firestoreSubmissionDocCountPlanned:
+                      submissionPaths.length,
+
+                  }
+                );
+
+                return;
+              }
+
+
+              if (
+                currentStatus !==
+                "executing_firestore"
+              ) {
+
+                const err =
+                  new Error(
+                    `Deletion job changed state before Firestore execution: ${currentStatus}`
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+            }
+          );
+
+
+          jobSnap =
+            await jobRef.get();
+
+
+          job =
+            jobSnap.data() || {};
+
+
+          jobStatus =
+            String(
+              job.status || ""
+            ).trim();
+        }
+
+
+        // ======================================================
+        // RETRY PATH:
+        // Use only the exact document paths already journaled.
+        // ======================================================
+
+        if (
+          jobStatus ===
+          "executing_firestore"
+        ) {
+
+          submissionPaths =
+            accountPlanUniqueStrings_(
+              job
+                ?.firestoreSubmissionDocPaths
+            ).sort();
+
+
+          validateAccountDeletionFirestorePaths_(
+            submissionPaths
+          );
+
+
+          const calculatedPathHash =
+            accountSha256_(
+              JSON.stringify(
+                submissionPaths
+              )
+            );
+
+
+          const storedPathHash =
+            String(
+              job
+                ?.firestoreSubmissionDocPathHash ||
+              ""
+            ).trim();
+
+
+          if (
+            !storedPathHash ||
+            calculatedPathHash !==
+            storedPathHash
+          ) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Frozen Firestore document-path hash verification failed.",
+
+              });
+          }
+        }
+
+
+        // ======================================================
+        // DELETE ONLY DOCUMENTS THAT STILL EXIST
+        //
+        // Chunked batches make retries safe if a previous call
+        // committed deletions but failed before updating the job.
+        // ======================================================
+
+        let documentsDeleted = 0;
+
+
+        for (
+          let i = 0;
+          i < submissionPaths.length;
+          i += 400
+        ) {
+
+          const chunk =
+            submissionPaths.slice(
+              i,
+              i + 400
+            );
+
+
+          const existingPaths =
+            await accountExistingFirestorePaths_(
+              chunk
+            );
+
+
+          if (
+            existingPaths.length === 0
+          ) {
+            continue;
+          }
+
+
+          const batch =
+            fs.batch();
+
+
+          for (
+            const path
+            of existingPaths
+          ) {
+
+            batch.delete(
+              fs.doc(path)
+            );
+          }
+
+
+          await batch.commit();
+
+
+          documentsDeleted +=
+            existingPaths.length;
+        }
+
+
+        // ======================================================
+        // READ-BACK: ALL FROZEN OPERATIONAL DOCS MUST BE GONE
+        // ======================================================
+
+        const remainingPaths =
+          await accountExistingFirestorePaths_(
+            submissionPaths
+          );
+
+
+        if (
+          remainingPaths.length > 0
+        ) {
+
+          return res
+            .status(500)
+            .json({
+
+              ok: false,
+
+              destructive:
+                true,
+
+              firestoreOperationalDeleted:
+                false,
+
+              authDeleted:
+                false,
+
+              error:
+                "Firestore operational deletion did not remove every frozen document.",
+
+              remainingCount:
+                remainingPaths.length,
+
+            });
+        }
+
+
+        // ======================================================
+        // RETENTION MUST STILL VERIFY AFTER DELETION
+        // ======================================================
+
+        const retentionAfter =
+          await verifyFrozenAccountRetentionArchive_(
+            uid,
+            frozenPlan
+          );
+
+
+        if (
+          retentionAfter
+            ?.verified !== true
+        ) {
+
+          return res
+            .status(500)
+            .json({
+
+              ok: false,
+
+              destructive:
+                true,
+
+              firestoreOperationalDeleted:
+                true,
+
+              authDeleted:
+                false,
+
+              error:
+                "Retained financial archive failed verification after Firestore operational deletion.",
+
+              retentionVerification:
+                retentionAfter,
+
+            });
+        }
+
+
+        // ======================================================
+        // MARK STAGE COMPLETE
+        // ======================================================
+
+        await jobRef.update({
+
+          status:
+            "firestore_deleted",
+
+          firestoreDeletedAt:
+            Date.now(),
+
+          updatedAt:
+            Date.now(),
+
+          firestoreSubmissionDocCountDeleted:
+            submissionPaths.length,
+
+          retainedFinancialArchiveVerifiedAt:
+            Date.now(),
+
+        });
+
+
+        console.log(
+
+          "[accountDeletion][executeFirestore] completed",
+
+          {
+
+            projectId:
+              firebaseProjectId,
+
+            plannedDocumentCount:
+              submissionPaths.length,
+
+            deletedThisCall:
+              documentsDeleted,
+
+            retainedFinancialCount:
+              retentionAfter
+                ?.matchedCount || 0,
+
+          }
+
+        );
+
+
+        return res
+          .status(200)
+          .json({
+
+            ok: true,
+
+            destructive:
+              true,
+
+            firestoreOperationalDeleted:
+              true,
+
+            alreadyCompleted:
+              false,
+
+            plannedDocumentCount:
+              submissionPaths.length,
+
+            documentsDeletedThisCall:
+              documentsDeleted,
+
+            remainingDocumentCount:
+              0,
+
+            retainedFinancialArchiveVerified:
+              true,
+
+            retainedFinancialArchiveCount:
+              retentionAfter
+                ?.matchedCount || 0,
+
+            storageDeleted:
+              false,
+
+            authDeleted:
+              false,
+
+            status:
+              "firestore_deleted",
+
+          });
+
+
+}
+
+async function deletionStorage_(uid,res) {
+        const uidHash =
+          accountSha256_(
+            uid
+          );
+
+
+        const fs =
+          admin.firestore();
+
+
+        const jobRef =
+          fs
+            .collection(
+              "accountDeletionJobs"
+            )
+            .doc(uidHash);
+
+
+        let jobSnap =
+          await jobRef.get();
+
+
+        if (!jobSnap.exists) {
+
+          return res
+            .status(404)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Prepared account deletion job was not found.",
+
+            });
+        }
+
+
+        let job =
+          jobSnap.data() || {};
+
+
+        if (
+          String(
+            job.sourceUidHash || ""
+          ).trim() !==
+          uidHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job ownership verification failed.",
+
+            });
+        }
+
+
+        if (
+          String(
+            job.sourceProjectId || ""
+          ).trim() !==
+          firebaseProjectId
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Deletion job project verification failed.",
+
+            });
+        }
+
+
+        const frozenPlan =
+          job.executionPlan;
+
+
+        if (
+          !frozenPlan ||
+          frozenPlan
+            ?.eligibleForDeletion !== true
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion plan is invalid.",
+
+            });
+        }
+
+
+        const storedPlanHash =
+          String(
+            job.planHash || ""
+          ).trim();
+
+
+        const calculatedPlanHash =
+          accountDeletionPlanHash_(
+            frozenPlan
+          );
+
+
+        if (
+          !storedPlanHash ||
+          storedPlanHash !==
+          calculatedPlanHash
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Frozen deletion-plan hash verification failed.",
+
+            });
+        }
+
+
+        let jobStatus =
+          String(
+            job.status || ""
+          ).trim();
+
+
+        // ======================================================
+        // IDEMPOTENT COMPLETION
+        // ======================================================
+
+        if (
+          [
+            "storage_deleted",
+            "executing_drive",
+            "drive_deleted",
+            "drive_handover_ready",
+            "auth_deleting",
+            "operational_deleted",
+            "auth_pending",
+            "completed",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          return res
+            .status(200)
+            .json({
+
+              ok: true,
+
+              destructive:
+                true,
+
+              storageOperationalDeleted:
+                true,
+
+              alreadyCompleted:
+                true,
+
+              objectsDeletedThisCall:
+                0,
+
+              status:
+                jobStatus,
+
+            });
+        }
+
+
+        if (
+          ![
+            "firestore_deleted",
+            "executing_storage",
+          ].includes(
+            jobStatus
+          )
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                `Storage deletion cannot run from state: ${jobStatus}`,
+
+            });
+        }
+
+
+        // ======================================================
+        // RETAINED FINANCIAL ARCHIVE MUST STILL VERIFY
+        // ======================================================
+
+        const retentionBefore =
+          await verifyFrozenAccountRetentionArchive_(
+            uid,
+            frozenPlan
+          );
+
+
+        if (
+          retentionBefore
+            ?.verified !== true
+        ) {
+
+          return res
+            .status(409)
+            .json({
+
+              ok: false,
+
+              destructive:
+                false,
+
+              error:
+                "Retained financial archive verification failed before Storage deletion.",
+
+              retentionVerification:
+                retentionBefore,
+
+            });
+        }
+
+
+        let manifest = null;
+
+
+        // ======================================================
+        // FIRST EXECUTION — FREEZE EXACT STORAGE OBJECTS
+        // ======================================================
+
+        if (
+          jobStatus ===
+          "firestore_deleted"
+        ) {
+
+          manifest =
+            buildFrozenAccountStorageManifest_(
+              uid,
+              frozenPlan
+            );
+
+
+          validateFrozenAccountStorageManifest_(
+            uid,
+            manifest
+          );
+
+
+          const expectedUserUploads =
+            Number(
+              frozenPlan
+                ?.counts
+                ?.storageUserUploads || 0
+            );
+
+
+          const expectedInvitationHtml =
+            Number(
+              frozenPlan
+                ?.counts
+                ?.storageInvitationHtml || 0
+            );
+
+
+          const expectedReferencedImages =
+            Number(
+              frozenPlan
+                ?.counts
+                ?.storageReferencedImages || 0
+            );
+
+
+          if (
+            manifest
+              .userUploads
+              .length !==
+            expectedUserUploads ||
+
+            manifest
+              .generatedInvitationHtml
+              .length !==
+            expectedInvitationHtml ||
+
+            manifest
+              .ticketReferencedImages
+              .length !==
+            expectedReferencedImages
+          ) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Frozen Storage object counts do not match the deletion-plan summary.",
+
+              });
+          }
+
+
+          const manifestHash =
+            accountSha256_(
+              JSON.stringify(
+                accountCanonicalizeForHash_(
+                  manifest
+                )
+              )
+            );
+
+
+          await fs.runTransaction(
+
+            async (tx) => {
+
+              const snap =
+                await tx.get(
+                  jobRef
+                );
+
+
+              if (!snap.exists) {
+
+                const err =
+                  new Error(
+                    "Deletion job disappeared before Storage execution."
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+
+
+              const current =
+                snap.data() || {};
+
+
+              const currentStatus =
+                String(
+                  current.status || ""
+                ).trim();
+
+
+              if (
+                currentStatus ===
+                "firestore_deleted"
+              ) {
+
+                tx.update(
+                  jobRef,
+                  {
+
+                    status:
+                      "executing_storage",
+
+                    storageExecutionStartedAt:
+                      Date.now(),
+
+                    updatedAt:
+                      Date.now(),
+
+                    storageDeletionManifest:
+                      manifest,
+
+                    storageDeletionManifestHash:
+                      manifestHash,
+
+                    storageObjectCountPlanned:
+                      manifest
+                        .allPaths
+                        .length,
+
+                  }
+                );
+
+                return;
+              }
+
+
+              if (
+                currentStatus !==
+                "executing_storage"
+              ) {
+
+                const err =
+                  new Error(
+                    `Deletion job changed state before Storage execution: ${currentStatus}`
+                  );
+
+                err.statusCode = 409;
+
+                throw err;
+              }
+            }
+          );
+
+
+          jobSnap =
+            await jobRef.get();
+
+
+          job =
+            jobSnap.data() || {};
+
+
+          jobStatus =
+            String(
+              job.status || ""
+            ).trim();
+        }
+
+
+        // ======================================================
+        // RETRY — USE ONLY JOURNALED STORAGE MANIFEST
+        // ======================================================
+
+        if (
+          jobStatus ===
+          "executing_storage"
+        ) {
+
+          manifest =
+            job
+              ?.storageDeletionManifest ||
+            null;
+
+
+          if (!manifest) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Frozen Storage deletion manifest is missing.",
+
+              });
+          }
+
+
+          validateFrozenAccountStorageManifest_(
+            uid,
+            manifest
+          );
+
+
+          const calculatedManifestHash =
+            accountSha256_(
+              JSON.stringify(
+                accountCanonicalizeForHash_(
+                  manifest
+                )
+              )
+            );
+
+
+          const storedManifestHash =
+            String(
+              job
+                ?.storageDeletionManifestHash ||
+              ""
+            ).trim();
+
+
+          if (
+            !storedManifestHash ||
+            calculatedManifestHash !==
+            storedManifestHash
+          ) {
+
+            return res
+              .status(409)
+              .json({
+
+                ok: false,
+
+                destructive:
+                  false,
+
+                error:
+                  "Frozen Storage manifest hash verification failed.",
+
+              });
+          }
+        }
+
+
+        const allPaths =
+          accountPlanUniqueStrings_(
+            manifest?.allPaths
+          ).sort();
+
+
+        // ======================================================
+        // DELETE ONLY OBJECTS THAT STILL EXIST
+        // ======================================================
+
+        const existingBefore =
+          await accountExistingStoragePaths_(
+            allPaths
+          );
+
+
+        let objectsDeleted = 0;
+
+
+        for (
+          const path
+          of existingBefore
+        ) {
+
+          try {
+
+            await bucket
+              .file(path)
+              .delete();
+
+
+            objectsDeleted += 1;
+
+          } catch (err) {
+
+            const code =
+              Number(
+                err?.code || 0
+              );
+
+
+            // Retry-safe if another attempt already removed it.
+            if (
+              code === 404
+            ) {
+              continue;
+            }
+
+
+            throw err;
+          }
+        }
+
+
+        // ======================================================
+        // READ-BACK — EVERY FROZEN STORAGE OBJECT MUST BE GONE
+        // ======================================================
+
+        const remaining =
+          await accountExistingStoragePaths_(
+            allPaths
+          );
+
+
+        if (
+          remaining.length > 0
+        ) {
+
+          return res
+            .status(500)
+            .json({
+
+              ok: false,
+
+              destructive:
+                true,
+
+              storageOperationalDeleted:
+                false,
+
+              remainingObjectCount:
+                remaining.length,
+
+              authDeleted:
+                false,
+
+              error:
+                "Storage deletion did not remove every frozen object.",
+
+            });
+        }
+
+
+        // ======================================================
+        // RETENTION MUST STILL VERIFY AFTER STORAGE DELETION
+        // ======================================================
+
+        const retentionAfter =
+          await verifyFrozenAccountRetentionArchive_(
+            uid,
+            frozenPlan
+          );
+
+
+        if (
+          retentionAfter
+            ?.verified !== true
+        ) {
+
+          return res
+            .status(500)
+            .json({
+
+              ok: false,
+
+              destructive:
+                true,
+
+              storageOperationalDeleted:
+                true,
+
+              authDeleted:
+                false,
+
+              error:
+                "Retained financial archive failed verification after Storage deletion.",
+
+              retentionVerification:
+                retentionAfter,
+
+            });
+        }
+
+
+        // ======================================================
+        // MARK STAGE COMPLETE
+        // ======================================================
+
+        await jobRef.update({
+
+          status:
+            "storage_deleted",
+
+          storageDeletedAt:
+            Date.now(),
+
+          updatedAt:
+            Date.now(),
+
+          storageObjectCountDeleted:
+            allPaths.length,
+
+          retainedFinancialArchiveVerifiedAt:
+            Date.now(),
+
+        });
+
+
+        console.log(
+
+          "[accountDeletion][executeStorage] completed",
+
+          {
+
+            projectId:
+              firebaseProjectId,
+
+            plannedObjectCount:
+              allPaths.length,
+
+            deletedThisCall:
+              objectsDeleted,
+
+            retainedFinancialCount:
+              retentionAfter
+                ?.matchedCount || 0,
+
+          }
+
+        );
+
+
+        return res
+          .status(200)
+          .json({
+
+            ok: true,
+
+            destructive:
+              true,
+
+            storageOperationalDeleted:
+              true,
+
+            alreadyCompleted:
+              false,
+
+            plannedObjectCount:
+              allPaths.length,
+
+            objectsExistingBefore:
+              existingBefore.length,
+
+            objectsDeletedThisCall:
+              objectsDeleted,
+
+            remainingObjectCount:
+              0,
+
+            retainedFinancialArchiveVerified:
+              true,
+
+            retainedFinancialArchiveCount:
+              retentionAfter
+                ?.matchedCount || 0,
+
+            authDeleted:
+              false,
+
+            status:
+              "storage_deleted",
+
+          });
+
+
+}
+
+async function deletionArchive_(uid,res) {
+        // Rebuild the complete inventory server-side.
+        // Never accept an archive payload from the browser.
+        const result =
+
+          await buildAccountDeletionInventory_(
+            uid
+          );
+
+
+        const ticketClassification =
+
+          result
+
+            ?.inventory
+
+            ?.classification
+
+            ?.tickets ||
+
+          {};
+
+
+        const reviewRequiredCount =
+
+          Number(
+
+            ticketClassification
+
+              ?.reviewRequired
+
+              ?.count ||
+
+            0
+
+          );
+
+
+        if (
+          reviewRequiredCount > 0
+        ) {
+
+          return res
+
+            .status(409)
+
+            .json({
+
+              ok: false,
+
+              destructive: false,
+
+              archivePersisted:
+                false,
+
+              error:
+                "Account has ticket records requiring manual classification review.",
+
+              reviewRequiredCount,
+
+            });
+
+        }
+
+
+        const retainFinancialCount =
+
+          Number(
+
+            ticketClassification
+
+              ?.retainFinancial
+
+              ?.count ||
+
+            0
+
+          );
+
+
+        const preview =
+
+          result
+
+            ?.inventory
+
+            ?.retention
+
+            ?.retainedCommercialArchivePreview ||
+
+          null;
+
+
+        if (
+          !preview ||
+          preview.mode !== "preview_only" ||
+          preview.destructive !== false
+        ) {
+
+          return res
+
+            .status(409)
+
+            .json({
+
+              ok: false,
+
+              destructive: false,
+
+              archivePersisted:
+                false,
+
+              error:
+                "Valid retained-commercial archive preview is unavailable.",
+
+            });
+
+        }
+
+
+        const previewCount =
+
+          Number(
+            preview.count || 0
+          );
+
+
+        if (
+          previewCount !==
+          retainFinancialCount
+        ) {
+
+          return res
+
+            .status(409)
+
+            .json({
+
+              ok: false,
+
+              destructive: false,
+
+              archivePersisted:
+                false,
+
+              error:
+                "Retention preview count does not match RETAIN_FINANCIAL classification.",
+
+              retainFinancialCount,
+
+              previewCount,
+
+            });
+
+        }
+
+
+        // Require successful supporting inventories before
+        // allowing the retention preparation step.
+        const storageQueryError =
+
+          result
+
+            ?.inventory
+
+            ?.dependentData
+
+            ?.storage
+
+            ?.queryError === true;
+
+
+        const firestoreQueryError =
+
+          result
+
+            ?.inventory
+
+            ?.dependentData
+
+            ?.firestore
+
+            ?.queryError === true;
+
+
+        if (
+          storageQueryError ||
+          firestoreQueryError
+        ) {
+
+          return res
+
+            .status(503)
+
+            .json({
+
+              ok: false,
+
+              destructive: false,
+
+              archivePersisted:
+                false,
+
+              error:
+                "Account inventory contains unresolved query errors.",
+
+              storageQueryError,
+
+              firestoreQueryError,
+
+            });
+
+        }
+
+
+        const archiveResult =
+
+          await persistAccountRetentionArchive_(
+            uid,
+            preview
+          );
+
+
+        const legalHoldActive =
+
+          result
+
+            ?.inventory
+
+            ?.retention
+
+            ?.legalHoldActive === true;
+
+
+        console.log(
+
+          "[accountDeletion][retentionArchive] completed",
+
+          {
+
+            projectId:
+              firebaseProjectId,
+
+            expectedCount:
+              archiveResult.expectedCount,
+
+            createdCount:
+              archiveResult.createdCount,
+
+            existingCount:
+              archiveResult.existingCount,
+
+            writesPerformed:
+              archiveResult.writesPerformed,
+
+            legalHoldActive,
+
+          }
+
+        );
+
+
+        return res
+
+          .status(200)
+
+          .json({
+
+            ...archiveResult,
+
+            legalHoldActive,
+
+            // A legal hold does not prevent creating the
+            // retention archive. It WILL prevent future deletion.
+            deletionBlocked:
+              legalHoldActive,
+
+          });
+
+
+}

@@ -373,59 +373,6 @@
         </button>
 
 
-        <!-- ADD — visible only on DEV/localhost. -->
-        <div
-          id="deleteDevStatus"
-          class="delete-dev-status"
-          aria-live="polite"
-          hidden
-        >
-
-          <div class="small text-uppercase fw-bold text-secondary" data-i18n="account_delete.status.title">
-            DEV deletion status
-          </div>
-
-
-          <div class="mt-1">
-            <span data-i18n="account_delete.status.current">Current status:</span>
-            <strong id="deleteDevStatusText">Checking…</strong>
-          </div>
-
-
-          <ul
-            id="deleteDevStageList"
-            class="delete-dev-stage-list"
-            aria-label="Account deletion stages"
-            data-i18n-aria-label="account_delete.status.stages_aria"
-          >
-            <li class="delete-dev-stage" data-delete-stage="prepared" data-delete-label-key="account_delete.status.stage.prepared">○ Prepared</li>
-            <li class="delete-dev-stage" data-delete-stage="rtdb_deleted" data-delete-label-key="account_delete.status.stage.rtdb">○ RTDB</li>
-            <li class="delete-dev-stage" data-delete-stage="firestore_deleted" data-delete-label-key="account_delete.status.stage.firestore">○ Firestore</li>
-            <li class="delete-dev-stage" data-delete-stage="storage_deleted" data-delete-label-key="account_delete.status.stage.storage">○ Storage</li>
-            <li class="delete-dev-stage" data-delete-stage="drive_deleted" data-delete-label-key="account_delete.status.stage.drive">○ Google Drive</li>
-            <li class="delete-dev-stage" data-delete-stage="completed" data-delete-label-key="account_delete.status.stage.auth">○ Firebase Auth</li>
-          </ul>
-
-
-          <button
-            type="button"
-            class="btn btn-sm btn-outline-danger"
-            id="resumeDeleteAccount"
-            data-i18n="account_delete.status.resume"
-            hidden
-          >
-            Resume Account Deletion
-          </button>
-
-
-          <div
-            id="deleteDevStatusError"
-            class="small text-danger mt-2"
-            hidden
-          ></div>
-
-        </div>
-
       </section>
 
 
@@ -438,18 +385,12 @@
         <h2
           class="h5"
           data-i18n="account_delete.success_heading"
-        >
-          Account deleted
-        </h2>
+        >Deletion request accepted</h2>
 
 
         <p
           data-i18n="account_delete.success_text"
-        >
-          Your MSI account has been permanently
-          deleted and access to MSI,
-          SaveMySiDate and MSIQRCode has ended.
-        </p>
+        >We received your request. MSI will close access to your account and handle data cleanup. You can close this page. No further action is required.</p>
 
 
         <button
@@ -742,17 +683,12 @@
         <h2
           class="h4"
           data-i18n="account_delete.progress_heading"
-        >
-          Deleting Your Account
-        </h2>
+        >Account deletion request</h2>
 
 
         <p
           data-i18n="account_delete.progress_text"
-        >
-          Please keep this page open until
-          the process is complete.
-        </p>
+        >Once accepted, your request will continue automatically. You can then close this page.</p>
 
 
         <div
@@ -760,9 +696,7 @@
         >
           <span
             data-i18n="account_delete.progress.prepare"
-          >
-            Preparing account deletion
-          </span>
+          >Checking your request</span>
 
           <span
             id="progressPrepare"
@@ -773,60 +707,7 @@
         </div>
 
 
-        <div
-          class="delete-progress-row"
-        >
-          <span
-            data-i18n="account_delete.progress.data"
-          >
-            Removing service data
-          </span>
-
-          <span
-            id="progressData"
-            class="delete-progress-status"
-          >
-            …
-          </span>
-        </div>
-
-
-        <div
-          class="delete-progress-row"
-        >
-          <span
-            data-i18n="account_delete.progress.verify"
-          >
-            Verifying deletion
-          </span>
-
-          <span
-            id="progressVerify"
-            class="delete-progress-status"
-          >
-            …
-          </span>
-        </div>
-
-
-        <div
-          class="delete-progress-row"
-        >
-          <span
-            data-i18n="account_delete.progress.auth"
-          >
-            Closing account access
-          </span>
-
-          <span
-            id="progressAuth"
-            class="delete-progress-status"
-          >
-            …
-          </span>
-        </div>
-
-
+        <button type="button" class="btn btn-secondary" id="closeUnconfirmed" data-i18n="account_delete.back" hidden>Back</button>
         <div
           id="deleteError"
           class="alert alert-danger mt-3"
@@ -843,7 +724,7 @@
 
   <script
     type="module"
-    src="/account-settings.js"
+    src="/account-settings.js?v=intake36"
   ></script>
 
 </body>

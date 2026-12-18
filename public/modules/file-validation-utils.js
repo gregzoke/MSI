@@ -24,6 +24,17 @@ function currentImageMode() {
  *  user → require file + run your validations
  * no mode yet (Phase-1) → fall back to your radio (wantsUpload) logic
  */
+// Resolve validation text at call time using the page's active language.
+function imageValidationT_(key, fallback) {
+  try {
+    const i18n = globalThis.window?.i18next;
+    if (i18n?.isInitialized === true && typeof i18n.t === "function") {
+      return String(i18n.t(key, { defaultValue: fallback }));
+    }
+  } catch (_) { }
+  return fallback;
+}
+
 export function validateImageUpload(fileInputEl, wantsUpload, missingList) {
   const mode = currentImageMode();
   const file = fileInputEl?.files?.[0];
@@ -34,15 +45,15 @@ export function validateImageUpload(fileInputEl, wantsUpload, missingList) {
   // 2) USER mode → must have a file; then apply original checks
   if (mode === "user") {
     if (!file) {
-      missingList.push("Please upload an image.");
+      missingList.push(imageValidationT_("people.validation.upload_image_required", "Please upload an image."));
       return;
     }
     if (!file.type?.startsWith?.("image/")) {
-      missingList.push("Only image files are allowed.");
+      missingList.push(imageValidationT_("people.validation.upload_image_only", "Only image files are allowed."));
       return;
     }
     if (file.size > 50 * 1024 * 1024) {
-      missingList.push("Image must be under 50MB.");
+      missingList.push(imageValidationT_("people.validation.upload_image_size", "Image must be under 50MB."));
       return;
     }
     return;
@@ -53,15 +64,15 @@ export function validateImageUpload(fileInputEl, wantsUpload, missingList) {
 
   // Original validations (unchanged)
   if (!file) {
-    missingList.push("Image is required when 'Yes' is selected.");
+    missingList.push(imageValidationT_("people.validation.upload_image_yes_required", "Image is required when 'Yes' is selected."));
     return;
   }
   if (!file.type?.startsWith?.("image/")) {
-    missingList.push("Only image files are allowed.");
+    missingList.push(imageValidationT_("people.validation.upload_image_only", "Only image files are allowed."));
     return;
   }
   if (file.size > 50 * 1024 * 1024) {
-    missingList.push("Image must be under 50MB.");
+    missingList.push(imageValidationT_("people.validation.upload_image_size", "Image must be under 50MB."));
     return;
   }
 }

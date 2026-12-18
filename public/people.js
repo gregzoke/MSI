@@ -16,7 +16,7 @@ import { storage, appCheck, app, authReady } from "./modules/firebase-init.js"; 
 import { restoreFormSectionFromSession } from "/modules/form-save-restore.js";
 //import { highlightField, setupRadioLogic, populateAllDropdowns, setupCountryCityChaining, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
 import { highlightField, setupRadioLogic, saveFormData, showSection, getButtonIds, generateEventSummaryRows, validateEventType1Fields } from "./dist/form-section-utils.js";
-import { validateImageUpload } from "./modules/file-validation-utils.js";
+import { validateImageUpload } from "./modules/file-validation-utils.js?v=2";
 import { bindGuestFormBehavior } from "./modules/guest-form-utils.js";
 import { addNextEventRow, removeEventRow } from "./modules/event-row-controller.js";
 import { hideEventBlock } from "./modules/event-toggle-utils.js";
@@ -69,7 +69,14 @@ async function requireInvitationUser() {
 }
 
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) safeHideSummaryModal();
+  if (!event.persisted) return;
+  safeHideSummaryModal();
+  if (rotatePublishedTicketSessionIfNeeded_("browser Back/Forward restoration")) {
+    // The restored DOM still contains old invitation fields and selectors.
+    // Re-enter the creation flow instead of silently submitting that old DOM.
+    // Keep same-origin path but drop stale template handoff/query parameters.
+    window.location.replace(location.pathname);
+  }
 });
 
 // Local/Prod detection
@@ -987,6 +994,7 @@ async function postJsonVerbose(url, body, extraHeaders = {}) {
   }
 
   if (!r.ok) {
+    if (data?.code === "MSI_CREATION_PAUSED") throw new Error(msiCreationMessage_());
     const msg = `[${status} ${r.statusText}] ${data?.error || raw || "(empty body)"}`;
     console.log("[TRACE submit ✖]", msg);
     const err = new Error(msg);
@@ -1714,6 +1722,26 @@ function buildIdempotencyKey() {
   return `${uid}-${ts}-${rand}`;
 }
 
+// A published submission must not be reused when the browser restores people.js
+// through Back/Forward Cache. Do not rotate unsent drafts or picker handoffs.
+const MSI_LAST_PUBLISHED_IDEMP_KEY = "msi_lastPublishedIdempKey";
+function markPublishedTicketSession_() {
+  const key = sessionStorage.getItem("idempKey");
+  if (key) sessionStorage.setItem(MSI_LAST_PUBLISHED_IDEMP_KEY, key);
+}
+function rotatePublishedTicketSessionIfNeeded_(reason) {
+  const p = new URLSearchParams(location.search);
+  if ((p.get("mode") || "").toLowerCase() === "edit") return false;
+  // Picker return is part of the same invitation; preserve its idempotency key.
+  if (p.has("ts") && p.has("tid")) return false;
+  const key = sessionStorage.getItem("idempKey") || "";
+  const publishedKey = sessionStorage.getItem(MSI_LAST_PUBLISHED_IDEMP_KEY) || "";
+  if (!key || !publishedKey || key !== publishedKey) return false;
+  startNewTicketSession();
+  console.info("[IDEMP] rotated previously published ticket session:", reason);
+  return true;
+}
+
 function startNewTicketSession() {
   sessionStorage.setItem("idempKey", buildIdempotencyKey());
   sessionStorage.removeItem("finalTicketId");
@@ -2118,6 +2146,48 @@ function updateUploadUI_Simple() {
   // Phase-1: radios decide
   setFileControlsVisible(!!rYes?.checked);
 }
+
+// Fresh orders enter at the two type selectors. Capture picker parameters
+// before the existing handoff code consumes them and cleans the URL.
+const msiFreshEntry_ = (() => {
+  const q = new URLSearchParams(location.search);
+  if ((q.get("mode") || "").toLowerCase() === "edit" ||
+      (q.get("ts") === "1" && q.get("tid")?.trim())) return null;
+  const form = document.getElementById("customerForm");
+  const selectors = ["privateInvitations", "corporateInvitations"].map(id => document.getElementById(id));
+  if (!form || selectors.some(el => !el)) return null;
+
+  // Clear only the previous presentation choice before upload initialization.
+  // Leave saved files, draft data, language and submission keys alone.
+  for (const key of ["templateSelected", "selectedTemplateId", "msi_image_mode", "selectedTemplateGroup"]) {
+    sessionStorage.removeItem(key);
+  }
+  let pending = true;
+  function resetChoices() {
+    for (const el of selectors) {
+      el.value = "";
+      el.disabled = false;
+    }
+    for (const id of ["radioUseImageYes_wed", "radioUseImageNo_wed"]) {
+      const radio = document.getElementById(id);
+      if (radio) radio.checked = false;
+    }
+    form.setAttribute("data-msi-choose-type", "");
+  }
+  resetChoices();
+  for (const el of selectors) {
+    el.addEventListener("change", () => {
+      if (pending) return;
+      form.toggleAttribute("data-msi-choose-type", !selectors.some(s => s.value.trim()));
+    }, true);
+  }
+  return function prepareFirstOpen() {
+    if (!pending) return;
+    pending = false;
+    resetChoices();
+    setStage("chooseType");
+  };
+})();
 
 // Wire once
 (() => {
@@ -2890,8 +2960,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   // 0) Fresh-visit cleanup (prevents stale "return" state when no handoff present)
   // IMPORTANT: in EDIT MODE we do NOT clear these, because edit-mode loads templateId
   // from the ticket and repopulates the same session keys.
-  const hasHandoff = qs.has("ts") && qs.has("tid");
+  const hasHandoff = qs.get("ts") === "1" && !!qs.get("tid")?.trim();
   if (!isEditMode && !hasHandoff) {
+    rotatePublishedTicketSessionIfNeeded_("fresh page initialization");
     sessionStorage.removeItem("templateSelected");
     sessionStorage.removeItem("selectedTemplateId");
     sessionStorage.removeItem("selectedTemplateHtml");
@@ -2914,7 +2985,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // 1) Normalize dropdown from ?section=... (picker return / deep link)
   (function applySectionParamToDropdowns() {
     const secRaw = (qs.get("section") || "").toLowerCase().trim();
-    if (!secRaw) return;
+    if (!secRaw || msiFreshEntry_) return;
 
     const priv = document.getElementById("privateInvitations");
     const corp = document.getElementById("corporateInvitations");
@@ -6163,6 +6234,9 @@ function collectEventFromDom(idx) {
 
     sessionStorage.setItem("lastPublishedUrl", publishedUrl);
     sessionStorage.setItem(`msi_assets_done_${ticketId}`, "1");
+    // Record the completed submission before any same-tab navigation.
+    // The caller may not resume if navigation starts immediately.
+    markPublishedTicketSession_();
     console.log("[publish] done →", { publishedUrl, invitationToken });
 
     const viewerBase = "/invite/prvt-invite.html";
@@ -6242,6 +6316,17 @@ function collectEventFromDom(idx) {
       "people.actions.saving_draft",
       "Saving draft…"
     );
+
+    // BFCache restoration may skip normal page bootstrap; never reuse a
+    // previously published request identity on a new Save Draft action.
+    if (rotatePublishedTicketSessionIfNeeded_("Save Draft after previous publication")) {
+      alert(msiPeopleT_(
+        "people.draft.restart_after_publish",
+        "The previous invitation has already been published. Please start a new invitation."
+      ));
+      window.location.replace(location.pathname);
+      return;
+    }
 
     let draftSessionKey = sessionStorage.getItem("idempKey");
     if (!draftSessionKey || draftSessionKey.length < 20) {
@@ -6564,6 +6649,7 @@ function collectEventFromDom(idx) {
         return;
       }
 
+      markPublishedTicketSession_();
       window.__msiSubmitFinalized = true;
 
       // Optional: disable re-entry
@@ -6589,6 +6675,7 @@ function collectEventFromDom(idx) {
         status === 409 || /invitation finalized/i.test(msg);
 
       if (isAlreadyFinalized) {
+        markPublishedTicketSession_();
         window.__msiSubmitFinalized = true;
 
         const finalId = sessionStorage.getItem("finalTicketId") || ticketId;
@@ -7504,4 +7591,63 @@ document.addEventListener("DOMContentLoaded", () => {
     applyBodyClassFromRadio();
   });
   mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+})();
+
+// MSI creation availability. Existing edits keep their normal ownership checks.
+function msiCreationMessage_() {
+  const messages = {
+    en: "Maintenance in progress. Invitation creation is temporarily unavailable. Please try again later.",
+    it: "Manutenzione in corso. Al momento non è possibile creare inviti. Riprova più tardi.",
+    de: "Wartungsarbeiten laufen. Derzeit können keine Einladungen erstellt werden. Bitte versuchen Sie es später erneut.",
+    fr: "Maintenance en cours. La création d’invitations est temporairement indisponible. Veuillez réessayer plus tard.",
+    es: "Mantenimiento en curso. Por el momento no se pueden crear invitaciones. Inténtalo más tarde.",
+    ar: "أعمال الصيانة جارية. لا يمكن إنشاء دعوات مؤقتًا. يُرجى المحاولة لاحقًا.",
+    he: "מתבצעות עבודות תחזוקה. כרגע אי אפשר ליצור הזמנות. נא לנסות שוב מאוחר יותר.",
+    ja: "メンテナンス中のため、現在招待状を作成できません。しばらくしてからもう一度お試しください。",
+    ru: "Ведутся технические работы. Создание приглашений временно недоступно. Попробуйте позже.",
+    sw: "Matengenezo yanaendelea. Kwa sasa huwezi kuunda mialiko. Tafadhali jaribu tena baadaye.",
+    zh: "系统维护中，暂时无法创建邀请函。请稍后再试。"
+  };
+  return messages[getCurrentInvitationLanguage_()] || messages.en;
+}
+(() => {
+  const form = document.getElementById("customerForm");
+  const notice = document.getElementById("msiCreationNotice");
+  if (!form || !notice) return;
+  const p = new URLSearchParams(location.search);
+  const edit = (p.get("mode")||"").toLowerCase()==="edit" &&
+    (p.get("ticket")?.trim() || p.get("ticketId")?.trim());
+  let generation = 0;
+  function show(open, pending=false) {
+    if (open) msiFreshEntry_?.();
+    form.toggleAttribute("data-msi-wait", !open);
+    form.inert = !open;
+    notice.hidden = open;
+    notice.textContent = open ? "" : pending ? "…" : msiCreationMessage_();
+  }
+  if (edit) { show(true); return; }
+  async function check(user) {
+    const current = ++generation;
+    show(false,true);
+    if (!user) { notice.hidden=true; return; }
+    const controller = new AbortController();
+    const timer = setTimeout(()=>controller.abort(), 20000);
+    let ok = false;
+    try {
+      const [id, token] = await Promise.all([user.getIdToken(), getAppCheckTokenSafe_()]);
+      if (!id || !token || current!==generation) return;
+      const response = await fetch(getFnBase()+"/submitTicketIdempotentV2?availability=1", {
+        method:"POST", cache:"no-store", signal:controller.signal,
+        headers:{"Content-Type":"application/json","Authorization":"Bearer "+id,"X-Firebase-AppCheck":token},
+        body:JSON.stringify({checkInvitationAvailability:true})
+      });
+      ok = response.ok && (await response.json()).available === true;
+    } catch { ok=false; }
+    finally { clearTimeout(timer); if (current===generation) show(ok); }
+  }
+  onAuthStateChanged(auth,check,()=>show(false));
+  window.addEventListener("pageshow",e=>{ if(e.persisted) check(auth.currentUser); });
+  document.getElementById("languageSwitcher")?.addEventListener("change",()=>setTimeout(()=>{
+    if(!notice.hidden && notice.textContent!=="…") notice.textContent=msiCreationMessage_();
+  },0));
 })();
